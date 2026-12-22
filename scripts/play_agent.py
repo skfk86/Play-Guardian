@@ -3,8 +3,9 @@
 and the Play Developer Reporting API.
 
 Claude (or a person) runs it through the "Play Agent" GitHub Actions workflow.
-The service-account key comes only from the PLAY_SERVICE_ACCOUNT_JSON
-environment variable (a GitHub secret) and is never printed.
+Sign-in is keyless by default: the workflow gets a one-hour access token through
+Workload Identity Federation (PLAY_ACCESS_TOKEN). A service-account JSON key in the
+secret PLAY_SERVICE_ACCOUNT_JSON is only a fallback. Neither is ever printed.
 
 Every command prints a readable Arabic Markdown report and one machine line
 that starts with "PLAY_AGENT_JSON " so a script can read the result from the
@@ -84,6 +85,7 @@ HINTS = [
     ("has not been used in project", "الـ API ما مفعّل في مشروع Google Cloud. فعّل Google Play Android Developer API و Google Play Developer Reporting API."),
     ("is disabled", "الـ API ما مفعّل في مشروع Google Cloud."),
     ("invalid_grant", "مفتاح حساب الخدمة غير صالح أو اتحذف. اعمل مفتاح جديد وحدّث السر PLAY_SERVICE_ACCOUNT_JSON."),
+    ("invalid authentication credentials", "تصريح الدخول لجوجل ما اتقبل. راجع إعداد الدخول بدون مفتاح (Workload Identity)."),
 ]
 
 
@@ -160,9 +162,15 @@ class _FakeResp:
 def make_session(dry):
     if dry:
         return DrySession()
+    token = os.environ.get("PLAY_ACCESS_TOKEN", "").strip()
+    if token:  # keyless: short-lived token from Workload Identity Federation (google-github-actions/auth)
+        import requests
+        s = requests.Session()
+        s.headers["Authorization"] = f"Bearer {token}"
+        return s
     raw = os.environ.get("PLAY_SERVICE_ACCOUNT_JSON", "").strip()
     if not raw:
-        raise PlayError(0, "السر PLAY_SERVICE_ACCOUNT_JSON مافي. أضفه في Settings > Secrets and variables > Actions.")
+        raise PlayError(0, "ما في طريقة دخول لجوجل: لا متغيرات الدخول بدون مفتاح (GCP_WIF_PROVIDER و GCP_SERVICE_ACCOUNT) ولا السر PLAY_SERVICE_ACCOUNT_JSON.")
     try:
         info = json.loads(raw)
     except ValueError:

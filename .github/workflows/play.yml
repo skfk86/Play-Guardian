@@ -2,7 +2,8 @@ name: Play Agent
 
 # Claude (أو إنت) يشغّل الـ workflow ده يدويًا عشان يتعامل مع جوجل بلاي.
 # التقرير اليومي يشتغل براهو الساعة 6 الصبح بتوقيت الخرطوم لكل التطبيقات في apps.json.
-# المفتاح الوحيد: السر PLAY_SERVICE_ACCOUNT_JSON (إنت بتضيفه، وما بيظهر في أي سجل).
+# الدخول لجوجل بدون مفتاح: GitHub بيثبت هويته لجوجل (Workload Identity Federation) وياخد تصريح لساعة واحدة.
+# المتغيرات: GCP_WIF_PROVIDER و GCP_SERVICE_ACCOUNT. السر PLAY_SERVICE_ACCOUNT_JSON احتياطي بس لو المتغيرات فاضية.
 
 on:
   workflow_dispatch:
@@ -55,6 +56,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: play-agent-${{ inputs.app || 'all' }}
@@ -114,8 +116,21 @@ jobs:
           path: app-src
           persist-credentials: false
 
+      - name: Google sign-in without a key (Workload Identity Federation)
+        id: gauth
+        if: vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 3600s
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher,https://www.googleapis.com/auth/playdeveloperreporting
+          create_credentials_file: false
+
       - name: Run
         env:
+          PLAY_ACCESS_TOKEN: ${{ steps.gauth.outputs.access_token }}
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           ARGS=(--track "$TRACK" --release-status "$RELEASE_STATUS" --rollout "$ROLLOUT" \
