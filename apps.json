@@ -1,10 +1,100 @@
 {
-  "_help": "كل تطبيق: اسم قصير -> اسم الحزمة في جوجل بلاي، والمستودع العام اللي فيه ملف AAB في الإصدارات (Releases) ومجلد store/play. report=false يشيله من التقرير اليومي.",
+  "_help": "كل تطبيق: اسم قصير -> اسم الحزمة في جوجل بلاي، والمستودع العام اللي فيه ملف AAB في الإصدارات ومجلد store/play (فاضي = رفع النسخ ما متاح لسه). report=true يدخّله في التقرير اليومي 6 الصبح.",
   "apps": {
+    "weather": {
+      "name": "طقس السودان الذكي",
+      "package": "aplic3945962.xco",
+      "repo": "",
+      "report": true
+    },
     "godot-nile": {
       "name": "جيم نايل",
       "package": "com.godotnile.app",
       "repo": "skfk86/godot-nile",
+      "report": false
+    },
+    "codenile": {
+      "name": "code Nile",
+      "package": "com.codenile.app",
+      "repo": "skfk86/codeNile",
+      "report": false
+    },
+    "webnile": {
+      "name": "ويب نايل",
+      "package": "com.webnile.app",
+      "repo": "skfk86/webnile",
+      "report": false
+    },
+    "capacitor-nile": {
+      "name": "Capacitor Nile",
+      "package": "com.nile.capacitor",
+      "repo": "skfk86/capacitor-nile",
+      "report": false
+    },
+    "ai-nile": {
+      "name": "AI Nile",
+      "package": "com.ali.ainile",
+      "repo": "skfk86/ai-nile",
+      "report": false
+    },
+    "banee": {
+      "name": "بانِي",
+      "package": "com.alloush.banee",
+      "repo": "skfk86/banee",
+      "report": false
+    },
+    "sarra": {
+      "name": "صُرّة",
+      "package": "com.sarra.wallet",
+      "repo": "skfk86/sarra-wallet",
+      "report": false
+    },
+    "wateen": {
+      "name": "وتين",
+      "package": "com.ali_wateen.fit",
+      "repo": "",
+      "report": false
+    },
+    "mirsad": {
+      "name": "مرصاد",
+      "package": "com.mirsad.news",
+      "repo": "",
+      "report": false
+    },
+    "rosiva": {
+      "name": "Rosiva",
+      "package": "com.rosiva.app",
+      "repo": "skfk86/beauty-ai",
+      "report": false
+    },
+    "focuspal": {
+      "name": "FocusPal",
+      "package": "focuspal.com",
+      "repo": "",
+      "report": false
+    },
+    "productivity": {
+      "name": "مساعد الإنتاجية",
+      "package": "aplic3485335.yob",
+      "repo": "",
+      "report": false
+    },
+    "linguago": {
+      "name": "LinguaGo",
+      "package": "app3685031.dcp",
+      "repo": "",
+      "report": false
+    },
+    "kairose": {
+      "name": "Kairose",
+      "package": "com.kairose.app",
+      "repo": "",
+      "report": false
+    },
+    "smartcalc": {
+      "name": "حسابك الذكي",
+      "package": "cv.builder3",
+      "repo": "",
       "report": false
     }
   }
