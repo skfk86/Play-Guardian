@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""Play Agent: a thin command-line tool over the Google Play Developer API
+and the Play Developer Reporting API.
+
+Claude (or a person) runs it through the "Play Agent" GitHub Actions workflow.
+The service-account key comes only from the PLAY_SERVICE_ACCOUNT_JSON
+environment variable (a GitHub secret) and is never printed.
+
+Every command prints a readable Arabic Markdown report and one machine line
+that starts with "PLAY_AGENT_JSON " so a script can read the result from the
+run's log. Reviewer names are never printed, because Actions logs of a
+public repository can be read by anyone.
+
+Commands:
+  resolve   --app ALIAS|PACKAGE                     -> package/repo for the workflow
+  status    --app A                                 -> tracks and releases
+  upload    --app A --aab FILE --track T [...]      -> upload a bundle and release it on a track
+  promote   --app A --from-track T1 --track T2 [...] -> move the latest release to another track
+  listing   --app A --dir DIR                       -> update store texts (and images if present)
+  reviews   --app A                                 -> recent reviews (Google returns about the last 7 days)
+  reply     --app A --review-id ID --text TEXT      -> public reply to one review
+  vitals    --app A                                 -> crash and ANR rates, last 7 available days
+  report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
+
+Use --dry-run to print the requests without calling Google (for testing).
+"""
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import pathlib
+import sys
+
+API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
+UPLOAD = "https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications"
+REP = "https://playdeveloperreporting.googleapis.com/v1beta1"
+SCOPES = [
+    "https://www.googleapis.com/auth/androidpublisher",
+    "https://www.googleapis.com/auth/playdeveloperreporting",
+]
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TRACKS = ("internal", "alpha", "beta", "production")
+TRACK_AR = {"internal": "الاختبار الداخلي", "alpha": "الاختبار المغلق", "beta": "الاختبار المفتوح",
+            "production": "الإنتاج (كل المستخدمين)"}
+IMAGE_TYPES = ("icon", "featureGraphic", "phoneScreenshots", "sevenInchScreenshots",
+               "tenInchScreenshots", "tvBanner")
+
+OUT = {"ok": True, "command": None, "apps": []}
+MD = []
+
+
+# ---------------------------------------------------------------- output
+
+def say(line=""):
+    MD.append(line)
+
+
+def finish(code=0):
+    text = "\n".join(MD)
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+    print("PLAY_AGENT_JSON " + json.dumps(OUT, ensure_ascii=False, separators=(",", ":")))
+    sys.exit(code)
+
+
+class PlayError(Exception):
+    def __init__(self, status, message, raw=None):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.raw = raw
+
+
+HINTS = [
+    ("does not have permission", "حساب الخدمة ما عنده صلاحية على التطبيق ده. ادعُ بريد حساب الخدمة في Play Console > Users and permissions وأعطه صلاحيات التطبيق."),
+    ("caller does not have permission", "حساب الخدمة ما عنده صلاحية. راجع الدعوة في Users and permissions."),
+    ("package not found", "التطبيق ما موجود في حسابك في جوجل بلاي، أو أول نسخة ما اترفعت يدويًا لسه."),
+    ("only releases with status draft", "التطبيق لسه ما اتنشر أبدًا، فجوجل بتقبل النسخ كمسودة (draft) بس. أعد التشغيل بحالة draft وكمّل أول نشر من الكونسول."),
+    ("version code", "رقم النسخة (versionCode) مستخدم قبل كده. لازم بناء جديد برقم أكبر."),
+    ("has not been used in project", "الـ API ما مفعّل في مشروع Google Cloud. فعّل Google Play Android Developer API و Google Play Developer Reporting API."),
+    ("is disabled", "الـ API ما مفعّل في مشروع Google Cloud."),
+    ("invalid_grant", "مفتاح حساب الخدمة غير صالح أو اتحذف. اعمل مفتاح جديد وحدّث السر PLAY_SERVICE_ACCOUNT_JSON."),
+]
+
+
+def hint_for(msg):
+    low = (msg or "").lower()
+    for key, text in HINTS:
+        if key in low:
+            return text
+    return ""
+
+
+# ---------------------------------------------------------------- http
+
+class DrySession:
+    """Prints requests and returns canned answers. No network."""
+
+    def __init__(self):
+        self.calls = []
+
+    def request(self, method, url, **kw):
+        body = kw.get("json")
+        self.calls.append({"method": method, "url": url, "json": body,
+                           "data_len": len(kw["data"]) if kw.get("data") is not None else None})
+        print(f"[dry-run] {method} {url}" + (f" {json.dumps(body, ensure_ascii=False)}" if body else ""),
+              file=sys.stderr)
+        return _FakeResp(self._answer(method, url))
+
+    @staticmethod
+    def _answer(method, url):
+        if url.endswith("/edits") and method == "POST":
+            return {"id": "dry-edit"}
+        if "/bundles" in url:
+            return {"versionCode": 101, "sha256": "x"}
+        if url.endswith("/tracks") and method == "GET":
+            return {"tracks": [
+                {"track": "internal", "releases": [{"name": "1.2.0", "versionCodes": ["101"], "status": "completed",
+                                                    "releaseNotes": [{"language": "ar", "text": "تحسينات"}]}]},
+                {"track": "production", "releases": [{"name": "1.1.0", "versionCodes": ["90"], "status": "completed"}]},
+            ]}
+        if "/tracks/" in url and method == "GET":
+            return {"track": url.rsplit("/", 1)[1], "releases": [
+                {"name": "1.2.0", "versionCodes": ["101"], "status": "completed",
+                 "releaseNotes": [{"language": "ar", "text": "تحسينات"}]}]}
+        if "/reviews" in url and method == "GET":
+            return {"reviews": [{"reviewId": "dry-1", "authorName": "SECRET NAME", "comments": [
+                {"userComment": {"text": "\tالتطبيق ممتاز", "starRating": 5, "reviewerLanguage": "ar",
+                                 "appVersionName": "1.1.0", "lastModified": {"seconds": "1766400000"}}}]},
+                {"reviewId": "dry-2", "comments": [
+                    {"userComment": {"text": "بيقفل براهو", "starRating": 1, "reviewerLanguage": "ar",
+                                     "lastModified": {"seconds": "1766300000"}}},
+                    {"developerComment": {"text": "شكرًا", "lastModified": {"seconds": "1766310000"}}}]}]}
+        if url.endswith("MetricSet") and method == "GET":
+            return {"freshnessInfo": {"freshnesses": [{"aggregationPeriod": "DAILY", "latestEndTime": {
+                "year": 2026, "month": 12, "day": 21, "timeZone": {"id": "America/Los_Angeles"}}}]}}
+        if url.endswith(":query"):
+            m = "anrRate" if "anr" in url else "crashRate"
+            return {"rows": [{"startTime": {"year": 2026, "month": 12, "day": d}, "metrics": [
+                {"metric": m, "decimalValue": {"value": "0.004"}},
+                {"metric": "distinctUsers", "decimalValue": {"value": "250"}}]} for d in (19, 20)]}
+        return {}
+
+
+class _FakeResp:
+    def __init__(self, data):
+        self._d = data
+        self.status_code = 200
+        self.content = b"{}"
+        self.text = json.dumps(data)
+
+    def json(self):
+        return self._d
+
+
+def make_session(dry):
+    if dry:
+        return DrySession()
+    raw = os.environ.get("PLAY_SERVICE_ACCOUNT_JSON", "").strip()
+    if not raw:
+        raise PlayError(0, "السر PLAY_SERVICE_ACCOUNT_JSON مافي. أضفه في Settings > Secrets and variables > Actions.")
+    try:
+        info = json.loads(raw)
+    except ValueError:
+        raise PlayError(0, "السر PLAY_SERVICE_ACCOUNT_JSON ما ملف JSON صحيح. انسخ محتوى ملف المفتاح كامل.")
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import AuthorizedSession
+    creds = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+    return AuthorizedSession(creds)
+
+
+def call(s, method, url, ok_empty=False, **kw):
+    r = s.request(method, url, timeout=kw.pop("timeout", 120), **kw)
+    if r.status_code >= 400:
+        msg = r.text
+        try:
+            msg = r.json().get("error", {}).get("message", msg)
+        except ValueError:
+            pass
+        raise PlayError(r.status_code, msg)
+    if not r.content:
+        return {}
+    try:
+        return r.json()
+    except ValueError:
+        if ok_empty:
+            return {}
+        raise
+
+
+# ---------------------------------------------------------------- apps
+
+def load_apps():
+    f = ROOT / "apps.json"
+    if not f.exists():
+        return {}
+    return json.loads(f.read_text(encoding="utf-8")).get("apps", {})
+
+
+def resolve(app):
+    apps = load_apps()
+    if app in apps:
+        a = dict(apps[app])
+        a["alias"] = app
+        return a
+    for alias, a in apps.items():
+        if a.get("package") == app:
+            a = dict(a)
+            a["alias"] = alias
+            return a
+    if "." in app:
+        return {"alias": app, "package": app, "repo": "", "name": app}
+    raise PlayError(0, f"التطبيق '{app}' ما موجود في apps.json. أضفه أو اكتب اسم الحزمة كامل.")
+
+
+# ---------------------------------------------------------------- edits
+
+class Edit:
+    def __init__(self, s, pkg):
+        self.s, self.pkg = s, pkg
+        self.id = call(s, "POST", f"{API}/{pkg}/edits", json={})["id"]
+        self.base = f"{API}/{pkg}/edits/{self.id}"
+
+    def get(self, path):
+        return call(self.s, "GET", f"{self.base}/{path}")
+
+    def put(self, path, body):
+        return call(self.s, "PUT", f"{self.base}/{path}", json=body)
+
+    def commit(self):
+        try:
+            return call(self.s, "POST", f"{self.base}:commit")
+        except PlayError as e:
+            if "changesnotsentforreview" in e.message.lower().replace(" ", ""):
+                res = call(self.s, "POST", f"{self.base}:commit?changesNotSentForReview=true")
+                say("> التغيير اتحفظ لكن جوجل طلبت إرساله للمراجعة يدويًا: افتح Play Console > Publishing overview واضغط Send for review.")
+                OUT["needs_manual_review_send"] = True
+                return res
+            raise
+
+    def abandon(self):
+        try:
+            call(self.s, "DELETE", self.base, ok_empty=True)
+        except PlayError:
+            pass
+
+
+def notes_list(notes_ar, notes_en):
+    out = []
+    if notes_ar:
+        out.append({"language": "ar", "text": notes_ar[:500]})
+    if notes_en:
+        out.append({"language": "en-US", "text": notes_en[:500]})
+    return out
+
+
+def release_body(version_codes, status, rollout, notes, name=None):
+    rel = {"versionCodes": [str(v) for v in version_codes], "status": status}
+    if name:
+        rel["name"] = name
+    if notes:
+        rel["releaseNotes"] = notes
+    if status == "completed" and rollout is not None and 0 < rollout < 100:
+        rel["status"] = "inProgress"
+        rel["userFraction"] = round(rollout / 100.0, 4)
+    return rel
+
+
+def fmt_release(r):
+    vc = ",".join(r.get("versionCodes", []) or ["-"])
+    frac = r.get("userFraction")
+    extra = f" ({round(frac * 100, 2)}% من المستخدمين)" if frac else ""
+    return f"{r.get('name') or '-'} | النسخة {vc} | {r.get('status')}{extra}"
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_status(s, app, entry):
+    e = Edit(s, app["package"])
+    try:
+        tracks = e.get("tracks").get("tracks", [])
+    finally:
+        e.abandon()
+    say(f"#### المسارات والنسخ")
+    entry["tracks"] = []
+    if not tracks:
+        say("- ما في أي نسخة في أي مسار.")
+    for t in tracks:
+        rels = t.get("releases", [])
+        entry["tracks"].append({"track": t["track"], "releases": rels})
+        if not rels:
+            continue
+        say(f"- **{TRACK_AR.get(t['track'], t['track'])}:**")
+        for r in rels:
+            say(f"  - {fmt_release(r)}")
+
+
+def cmd_upload(s, app, entry, a):
+    files = [a.aab] if a.aab and os.path.isfile(a.aab) else sorted(glob.glob(os.path.join(a.aab or "dist", "*.aab")))
+    if len(files) != 1:
+        raise PlayError(0, f"لازم ملف AAB واحد بالضبط، لقيت {len(files)}.")
+    aab = files[0]
+    e = Edit(s, app["package"])
+    try:
+        with open(aab, "rb") as f:
+            data = f.read()
+        up = call(s, "POST", f"{UPLOAD}/{app['package']}/edits/{e.id}/bundles?uploadType=media",
+                  data=data, headers={"Content-Type": "application/octet-stream"}, timeout=900)
+        vc = up["versionCode"]
+        rel = release_body([vc], a.release_status, a.rollout, notes_list(a.notes_ar, a.notes_en), a.name)
+        e.put(f"tracks/{a.track}", {"track": a.track, "releases": [rel]})
+        e.commit()
+    except Exception:
+        e.abandon()
+        raise
+    entry.update({"uploaded_version_code": vc, "track": a.track, "release": rel})
+    say(f"- اترفعت النسخة **{vc}** ({os.path.basename(aab)}, {len(data) // 1024} KB)")
+    say(f"- المسار: **{TRACK_AR.get(a.track, a.track)}**، الحالة: {rel['status']}"
+        + (f"، {a.rollout}% من المستخدمين" if rel.get("userFraction") else ""))
+
+
+def cmd_promote(s, app, entry, a):
+    if a.from_track == a.track:
+        raise PlayError(0, "المسار المصدر والهدف نفس الشي.")
+    e = Edit(s, app["package"])
+    try:
+        src = e.get(f"tracks/{a.from_track}").get("releases", [])
+        src = [r for r in src if r.get("versionCodes") and r.get("status") in ("completed", "inProgress")]
+        if not src:
+            raise PlayError(0, f"ما في نسخة منشورة في {TRACK_AR.get(a.from_track, a.from_track)} عشان أنقلها.")
+        latest = max(src, key=lambda r: max(int(v) for v in r["versionCodes"]))
+        notes = notes_list(a.notes_ar, a.notes_en) or latest.get("releaseNotes")
+        rel = release_body(latest["versionCodes"], a.release_status, a.rollout, notes, latest.get("name"))
+        e.put(f"tracks/{a.track}", {"track": a.track, "releases": [rel]})
+        e.commit()
+    except Exception:
+        e.abandon()
+        raise
+    entry.update({"promoted": rel, "from": a.from_track, "to": a.track})
+    say(f"- نقلت النسخة {','.join(rel['versionCodes'])} من **{TRACK_AR.get(a.from_track)}** إلى **{TRACK_AR.get(a.track)}** ({rel['status']})")
+
+
+def read_txt(p):
+    return p.read_text(encoding="utf-8").strip() if p.exists() else None
+
+
+def cmd_listing(s, app, entry, a):
+    root = pathlib.Path(a.dir)
+    langs = sorted(d for d in root.iterdir() if d.is_dir()) if root.is_dir() else []
+    if not langs:
+        raise PlayError(0, f"ما لقيت مجلدات لغات في {a.dir} (مثلاً ar و en-US).")
+    e = Edit(s, app["package"])
+    done = []
+    try:
+        for d in langs:
+            lang = d.name
+            body = {"language": lang}
+            for key, fname, limit in (("title", "title.txt", 30), ("shortDescription", "short_description.txt", 80),
+                                      ("fullDescription", "full_description.txt", 4000)):
+                v = read_txt(d / fname)
+                if v is not None:
+                    if len(v) > limit:
+                        raise PlayError(0, f"{lang}/{fname} أطول من {limit} حرف ({len(v)}).")
+                    body[key] = v
+            if len(body) > 1:
+                e.put(f"listings/{lang}", body)
+            imgs = []
+            img_root = d / "images"
+            for itype in IMAGE_TYPES:
+                single = sorted(img_root.glob(f"{itype}.png")) + sorted(img_root.glob(f"{itype}.jpg"))
+                many = sorted((img_root / itype).glob("*.png")) + sorted((img_root / itype).glob("*.jpg"))
+                files = single or many
+                if not files:
+                    continue
+                call(s, "DELETE", f"{e.base}/listings/{lang}/{itype}", ok_empty=True)
+                for fp in files:
+                    ctype = "image/png" if fp.suffix == ".png" else "image/jpeg"
+                    call(s, "POST", f"{UPLOAD}/{app['package']}/edits/{e.id}/listings/{lang}/{itype}?uploadType=media",
+                         data=fp.read_bytes(), headers={"Content-Type": ctype})
+                imgs.append(f"{itype}×{len(files)}")
+            done.append({"language": lang, "fields": [k for k in body if k != "language"], "images": imgs})
+        e.commit()
+    except Exception:
+        e.abandon()
+        raise
+    entry["listing"] = done
+    for x in done:
+        say(f"- **{x['language']}:** {', '.join(x['fields']) or '-'}" + (f" | صور: {', '.join(x['images'])}" if x["images"] else ""))
+
+
+def _ts(c):
+    sec = (c.get("lastModified") or {}).get("seconds")
+    return dt.datetime.fromtimestamp(int(sec), dt.timezone.utc).strftime("%Y-%m-%d") if sec else "-"
+
+
+def cmd_reviews(s, app, entry):
+    data = call(s, "GET", f"{API}/{app['package']}/reviews?maxResults=100")
+    out = []
+    for rv in data.get("reviews", []):
+        user = next((c["userComment"] for c in rv.get("comments", []) if "userComment" in c), {})
+        dev = next((c["developerComment"] for c in rv.get("comments", []) if "developerComment" in c), None)
+        out.append({  # authorName and device are left out on purpose (public logs)
+            "id": rv.get("reviewId"), "stars": user.get("starRating"), "lang": user.get("reviewerLanguage"),
+            "version": user.get("appVersionName"), "date": _ts(user),
+            "text": (user.get("text") or "").strip(), "replied": bool(dev),
+        })
+    out.sort(key=lambda r: r["date"], reverse=True)
+    entry["reviews"] = out
+    say("#### التقييمات (آخر أسبوع تقريبًا)")
+    if not out:
+        say("- ما في تقييمات مكتوبة جديدة.")
+        return
+    stars = [r["stars"] for r in out if r["stars"]]
+    if stars:
+        say(f"- العدد {len(out)}، المتوسط {sum(stars) / len(stars):.1f} نجوم، بدون رد: {sum(1 for r in out if not r['replied'])}")
+    for r in out[:30]:
+        mark = "✓ اتردّ عليه" if r["replied"] else "بدون رد"
+        txt = r["text"].replace("\n", " ")[:300]
+        say(f"  - {'★' * (r['stars'] or 0)} | {r['date']} | {mark} | id `{r['id']}`: {txt}")
+
+
+def cmd_reply(s, app, entry, a):
+    if not a.review_id or not a.text:
+        raise PlayError(0, "لازم رقم التقييم ونص الرد.")
+    if len(a.text) > 350:
+        raise PlayError(0, f"الرد أطول من 350 حرف ({len(a.text)}).")
+    call(s, "POST", f"{API}/{app['package']}/reviews/{a.review_id}:reply", json={"replyText": a.text})
+    entry["replied"] = a.review_id
+    say(f"- اتنشر الرد على التقييم `{a.review_id}`.")
+
+
+def _metric_set(s, pkg, name, metrics):
+    url = f"{REP}/apps/{pkg}/{name}"
+    meta = call(s, "GET", url)
+    fresh = [f for f in meta.get("freshnessInfo", {}).get("freshnesses", []) if f.get("aggregationPeriod") == "DAILY"]
+    if not fresh:
+        return []
+    end = fresh[0]["latestEndTime"]
+    tz = end.get("timeZone", {"id": "America/Los_Angeles"})
+    end_d = dt.date(end["year"], end["month"], end["day"])
+    start_d = end_d - dt.timedelta(days=7)
+    body = {"timelineSpec": {"aggregationPeriod": "DAILY",
+                             "startTime": {"year": start_d.year, "month": start_d.month, "day": start_d.day, "timeZone": tz},
+                             "endTime": {"year": end_d.year, "month": end_d.month, "day": end_d.day, "timeZone": tz}},
+            "metrics": metrics}
+    rows = call(s, "POST", f"{url}:query", json=body).get("rows", [])
+    out = []
+    for r in rows:
+        st = r.get("startTime", {})
+        vals = {m["metric"]: float(m.get("decimalValue", {}).get("value", "nan")) for m in r.get("metrics", [])
+                if "decimalValue" in m}
+        out.append({"day": f"{st.get('year')}-{st.get('month'):02d}-{st.get('day'):02d}" if st.get("year") else "-", **vals})
+    return out
+
+
+def cmd_vitals(s, app, entry):
+    say("#### الأعطال والتجمّد (آخر 7 أيام متاحة)")
+    res = {}
+    for key, name, metrics, label, bad in (
+            ("crash", "crashRateMetricSet", ["crashRate", "userPerceivedCrashRate", "distinctUsers"], "نسبة الأعطال", 0.0109),
+            ("anr", "anrRateMetricSet", ["anrRate", "userPerceivedAnrRate", "distinctUsers"], "نسبة التجمّد (ANR)", 0.0047)):
+        try:
+            rows = _metric_set(s, app["package"], name, metrics)
+        except PlayError as e:
+            res[key] = {"error": e.message}
+            say(f"- {label}: ما قدرت أقراها ({e.message[:160]}) {hint_for(e.message)}")
+            continue
+        res[key] = rows
+        if not rows:
+            say(f"- {label}: ما في بيانات كفاية (جوجل ما بتعرض الأرقام لو المستخدمين قلال).")
+            continue
+        main = metrics[1]  # user-perceived rate, the one Google judges by
+        vals = [r.get(main, r.get(metrics[0])) for r in rows if main in r or metrics[0] in r]
+        avg = sum(vals) / len(vals) if vals else 0
+        warn = " ⚠️ فوق حد جوجل للسلوك السيئ" if avg > bad else ""
+        users = rows[-1].get("distinctUsers")
+        say(f"- {label}: متوسط {avg * 100:.2f}% (حد جوجل {bad * 100:.2f}%){warn}"
+            + (f"، مستخدمين في آخر يوم: {int(users)}" if users == users and users is not None else ""))
+    entry["vitals"] = res
+
+
+# ---------------------------------------------------------------- main
+
+def run_for_app(s, cmd, app, a):
+    entry = {"alias": app["alias"], "package": app["package"], "name": app.get("name", app["alias"])}
+    OUT["apps"].append(entry)
+    say(f"### {entry['name']} (`{app['package']}`)")
+    try:
+        if cmd == "status":
+            cmd_status(s, app, entry)
+        elif cmd == "upload":
+            cmd_upload(s, app, entry, a)
+        elif cmd == "promote":
+            cmd_promote(s, app, entry, a)
+        elif cmd == "listing":
+            cmd_listing(s, app, entry, a)
+        elif cmd == "reviews":
+            cmd_reviews(s, app, entry)
+        elif cmd == "reply":
+            cmd_reply(s, app, entry, a)
+        elif cmd == "vitals":
+            cmd_vitals(s, app, entry)
+        elif cmd == "report":
+            for fn in (cmd_status, cmd_reviews, cmd_vitals):
+                try:
+                    fn(s, app, entry)
+                except PlayError as e:
+                    entry.setdefault("errors", []).append(e.message)
+                    say(f"- خطأ: {e.message[:200]} {hint_for(e.message)}")
+                    low = e.message.lower()
+                    if "not found" in low or "permission" in low or "invalid_grant" in low:
+                        break  # the next parts would fail the same way
+        entry["ok"] = not entry.get("errors")
+    except PlayError as e:
+        entry["ok"] = False
+        entry["error"] = e.message
+        OUT["ok"] = False
+        say(f"- **ما نجح:** {e.message[:300]}")
+        h = hint_for(e.message)
+        if h:
+            say(f"- **السبب الغالب:** {h}")
+    say("")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
+                                       "vitals", "report"])
+    p.add_argument("--app", default="")
+    p.add_argument("--aab", default="dist")
+    p.add_argument("--track", default="internal", choices=TRACKS)
+    p.add_argument("--from-track", default="internal", choices=TRACKS)
+    p.add_argument("--release-status", default="completed", choices=["completed", "draft"])
+    p.add_argument("--rollout", type=float, default=100)
+    p.add_argument("--notes-ar", default="")
+    p.add_argument("--notes-en", default="")
+    p.add_argument("--name", default="")
+    p.add_argument("--dir", default="app-src/store/play")
+    p.add_argument("--review-id", default="")
+    p.add_argument("--text", default="")
+    p.add_argument("--dry-run", action="store_true")
+    a = p.parse_args()
+    OUT["command"] = a.command
+
+    if a.command == "resolve":
+        app = resolve(a.app)
+        print(f"package={app['package']}")
+        print(f"repo={app.get('repo', '')}")
+        return
+
+    if not 0 < a.rollout <= 100:
+        OUT["ok"] = False
+        say("نسبة النشر لازم تكون بين 1 و 100.")
+        finish(1)
+
+    say(f"## Play Agent: {a.command}" + (" (تجربة بدون اتصال)" if a.dry_run else ""))
+    try:
+        s = make_session(a.dry_run)
+        if a.app:
+            targets = [resolve(a.app)]
+        elif a.command == "report":
+            targets = [dict(v, alias=k) for k, v in load_apps().items() if v.get("report", True)]
+        else:
+            raise PlayError(0, "حدد التطبيق (app).")
+    except PlayError as e:
+        OUT["ok"] = False
+        OUT["error"] = e.message
+        say(f"**ما نجح:** {e.message} {hint_for(e.message)}")
+        finish(0 if a.command == "report" else 1)
+
+    if not targets:
+        say("- ما في تطبيقات مفعّل ليها التقرير في apps.json.")
+    for app in targets:
+        run_for_app(s, a.command, app, a)
+    if a.dry_run:
+        OUT["dry_run_calls"] = len(s.calls)
+    # A report always exits 0 so the daily run stays green; real actions fail loudly.
+    finish(0 if (OUT["ok"] or a.command == "report") else 1)
+
+
+if __name__ == "__main__":
+    main()

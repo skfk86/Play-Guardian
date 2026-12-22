@@ -1,0 +1,11 @@
+{
+  "_help": "كل تطبيق: اسم قصير -> اسم الحزمة في جوجل بلاي، والمستودع العام اللي فيه ملف AAB في الإصدارات (Releases) ومجلد store/play. report=false يشيله من التقرير اليومي.",
+  "apps": {
+    "godot-nile": {
+      "name": "جيم نايل",
+      "package": "com.godotnile.app",
+      "repo": "skfk86/godot-nile",
+      "report": false
+    }
+  }
+}

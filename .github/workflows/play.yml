@@ -1,0 +1,126 @@
+name: Play Agent
+
+# Claude (أو إنت) يشغّل الـ workflow ده يدويًا عشان يتعامل مع جوجل بلاي.
+# التقرير اليومي يشتغل براهو الساعة 6 الصبح بتوقيت الخرطوم لكل التطبيقات في apps.json.
+# المفتاح الوحيد: السر PLAY_SERVICE_ACCOUNT_JSON (إنت بتضيفه، وما بيظهر في أي سجل).
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'العملية'
+        type: choice
+        default: report
+        options: [report, status, reviews, vitals, upload, promote, listing, reply]
+      app:
+        description: 'التطبيق: الاسم القصير في apps.json أو اسم الحزمة (فاضي مع report = كل التطبيقات)'
+        type: string
+        default: ''
+      track:
+        description: 'المسار الهدف'
+        type: choice
+        default: internal
+        options: [internal, alpha, beta, production]
+      source:
+        description: 'upload: وسم الإصدار في مستودع التطبيق (فاضي = آخر إصدار). listing: الفرع (فاضي = الأساسي)'
+        type: string
+        default: ''
+      rollout:
+        description: 'نسبة المستخدمين للإنتاج (1-100)'
+        type: string
+        default: '100'
+      release_status:
+        description: 'completed = منشورة، draft = مسودة (للتطبيق اللي لسه ما اتنشر)'
+        type: choice
+        default: completed
+        options: [completed, draft]
+      notes_ar:
+        description: 'ملاحظات النسخة بالعربي'
+        type: string
+        default: ''
+      notes_en:
+        description: 'ملاحظات النسخة بالإنجليزي'
+        type: string
+        default: ''
+      target:
+        description: 'promote: المسار المصدر (مثلاً internal). reply: رقم التقييم'
+        type: string
+        default: ''
+      text:
+        description: 'reply: نص الرد على التقييم'
+        type: string
+        default: ''
+  schedule:
+    - cron: '0 4 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-agent-${{ inputs.app || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ACTION: ${{ inputs.action || 'report' }}
+      APP: ${{ inputs.app }}
+      TRACK: ${{ inputs.track || 'internal' }}
+      SOURCE: ${{ inputs.source }}
+      ROLLOUT: ${{ inputs.rollout || '100' }}
+      RELEASE_STATUS: ${{ inputs.release_status || 'completed' }}
+      NOTES_AR: ${{ inputs.notes_ar }}
+      NOTES_EN: ${{ inputs.notes_en }}
+      TARGET: ${{ inputs.target }}
+      TEXT: ${{ inputs.text }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install
+        run: pip install --quiet -r requirements.txt
+
+      - name: Resolve app
+        id: app
+        if: env.APP != ''
+        run: python scripts/play_agent.py resolve --app "$APP" >> "$GITHUB_OUTPUT"
+
+      - name: Download the AAB from the app's GitHub Release
+        if: env.ACTION == 'upload'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ steps.app.outputs.repo }}
+        run: |
+          if [ -z "$REPO" ]; then echo "::error::apps.json has no repo for $APP"; exit 1; fi
+          mkdir -p dist
+          if [ -n "$SOURCE" ]; then
+            gh release download "$SOURCE" -R "$REPO" -p '*.aab' -D dist
+          else
+            gh release download -R "$REPO" -p '*.aab' -D dist
+          fi
+          ls -lh dist
+
+      - name: Check out the app repo (store texts and images)
+        if: env.ACTION == 'listing'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.app.outputs.repo }}
+          ref: ${{ inputs.source }}
+          path: app-src
+          persist-credentials: false
+
+      - name: Run
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          ARGS=(--track "$TRACK" --release-status "$RELEASE_STATUS" --rollout "$ROLLOUT" \
+                --notes-ar "$NOTES_AR" --notes-en "$NOTES_EN" --dir app-src/store/play --aab dist)
+          [ -n "$APP" ] && ARGS+=(--app "$APP")
+          [ "$ACTION" = "promote" ] && ARGS+=(--from-track "${TARGET:-internal}")
+          [ "$ACTION" = "reply" ] && ARGS+=(--review-id "$TARGET" --text "$TEXT")
+          python scripts/play_agent.py "$ACTION" "${ARGS[@]}"
