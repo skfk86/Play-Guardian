@@ -18,6 +18,7 @@ Commands:
   upload    --app A --aab FILE --track T [...]      -> upload a bundle and release it on a track
   promote   --app A --from-track T1 --track T2 [...] -> move the latest release to another track
   listing   --app A --dir DIR                       -> update store texts (and images if present)
+  details   --app A                                 -> read-only: contact details, store texts and image counts
   reviews   --app A                                 -> recent reviews (Google returns about the last 7 days)
   reply     --app A --review-id ID --text TEXT      -> public reply to one review
   vitals    --app A                                 -> crash and ANR rates, last 7 available days
@@ -446,6 +447,28 @@ def _ts(c):
     return dt.datetime.fromtimestamp(int(sec), dt.timezone.utc).strftime("%Y-%m-%d") if sec else "-"
 
 
+def cmd_details(s, app, entry):
+    e = Edit(s, app["package"])
+    try:
+        det = e.get("details")
+        lst = e.get("listings").get("listings", [])
+        imgs = {}
+        for l in lst:
+            for itype in ("phoneScreenshots", "featureGraphic", "icon"):
+                r = e.get(f"listings/{l['language']}/{itype}")
+                imgs.setdefault(l["language"], {})[itype] = len((r or {}).get("images", []))
+    finally:
+        e.abandon()
+    entry["details"] = det
+    entry["listings"] = lst
+    entry["images"] = imgs
+    say("#### بيانات المتجر")
+    say(f"- **اللغة الأساسية:** {det.get('defaultLanguage', '-')}")
+    for l in lst:
+        lang = l["language"]
+        say(f"- **{lang}:** {l.get('title', '')} | صور الهاتف: {imgs.get(lang, {}).get('phoneScreenshots', 0)}")
+
+
 def cmd_reviews(s, app, entry):
     data = call(s, "GET", f"{API}/{app['package']}/reviews?maxResults=100")
     out = []
@@ -641,6 +664,8 @@ def run_for_app(s, cmd, app, a):
             cmd_reply(s, app, entry, a)
         elif cmd == "vitals":
             cmd_vitals(s, app, entry)
+        elif cmd == "details":
+            cmd_details(s, app, entry)
         elif cmd == "report":
             mark = len(MD)
             for fn in (cmd_status, cmd_reviews, cmd_vitals):
@@ -669,7 +694,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps", "align"])
+                                       "vitals", "report", "apps", "align", "details"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name
