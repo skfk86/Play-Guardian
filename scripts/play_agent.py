@@ -23,6 +23,8 @@ Commands:
   vitals    --app A                                 -> crash and ANR rates, last 7 available days
   report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
   apps                                              -> every app this account can see (name + package)
+  align     --app A                                 -> put the live production version on every testing track
+                                                       (replaces old/halted/empty-draft test releases in one edit)
 
 Use --dry-run to print the requests without calling Google (for testing).
 """
@@ -337,20 +339,58 @@ def cmd_promote(s, app, entry, a):
         raise PlayError(0, "المسار المصدر والهدف نفس الشي.")
     e = Edit(s, app["package"])
     try:
-        src = e.get(f"tracks/{a.from_track}").get("releases", [])
+        from urllib.parse import quote
+        src = e.get(f"tracks/{quote(a.from_track, safe='')}").get("releases", [])
         src = [r for r in src if r.get("versionCodes") and r.get("status") in ("completed", "inProgress")]
         if not src:
             raise PlayError(0, f"ما في نسخة منشورة في {TRACK_AR.get(a.from_track, a.from_track)} عشان أنقلها.")
         latest = max(src, key=lambda r: max(int(v) for v in r["versionCodes"]))
         notes = notes_list(a.notes_ar, a.notes_en) or latest.get("releaseNotes")
         rel = release_body(latest["versionCodes"], a.release_status, a.rollout, notes, latest.get("name"))
-        e.put(f"tracks/{a.track}", {"track": a.track, "releases": [rel]})
+        from urllib.parse import quote
+        e.put(f"tracks/{quote(a.track, safe='')}", {"track": a.track, "releases": [rel]})
         e.commit()
     except Exception:
         e.abandon()
         raise
     entry.update({"promoted": rel, "from": a.from_track, "to": a.track})
-    say(f"- نقلت النسخة {','.join(rel['versionCodes'])} من **{TRACK_AR.get(a.from_track)}** إلى **{TRACK_AR.get(a.track)}** ({rel['status']})")
+    say(f"- نقلت النسخة {','.join(rel['versionCodes'])} من **{TRACK_AR.get(a.from_track, a.from_track)}** إلى **{TRACK_AR.get(a.track, a.track)}** ({rel['status']})")
+
+
+def cmd_align(s, app, entry, a):
+    from urllib.parse import quote
+    e = Edit(s, app["package"])
+    changed = []
+    try:
+        tracks = e.get("tracks").get("tracks", [])
+        prod = next((t for t in tracks if t["track"] == "production"), None)
+        live = [r for r in (prod or {}).get("releases", []) if r.get("status") == "completed" and r.get("versionCodes")]
+        if not live:
+            raise PlayError(0, "ما في نسخة منشورة بالكامل في الإنتاج عشان أنسخها للاختبار.")
+        src = max(live, key=lambda r: max(int(v) for v in r["versionCodes"]))
+        top = max(int(v) for v in src["versionCodes"])
+        for t in tracks:
+            if t["track"] == "production":
+                continue
+            before = t.get("releases", [])
+            codes = [int(v) for r in before for v in r.get("versionCodes", [])]
+            if before and all(r.get("status") == "completed" for r in before) and codes and min(codes) >= top:
+                continue  # already current
+            rel = release_body(src["versionCodes"], "completed", None, src.get("releaseNotes"), src.get("name"))
+            e.put(f"tracks/{quote(t['track'], safe='')}", {"track": t["track"], "releases": [rel]})
+            changed.append({"track": t["track"], "before": [fmt_release(r) for r in before]})
+        if changed:
+            e.commit()
+        else:
+            e.abandon()
+    except Exception:
+        e.abandon()
+        raise
+    entry.update({"aligned_to": src["versionCodes"], "changed": changed})
+    if not changed:
+        say("- كل مسارات الاختبار عليها نسخة الإنتاج أصلًا. ما غيّرت حاجة.")
+    for c in changed:
+        say(f"- **{TRACK_AR.get(c['track'], c['track'])}:** بقت النسخة {','.join(src['versionCodes'])} (كانت: {' ؛ '.join(c['before']) or 'فاضي'})")
 
 
 def read_txt(p):
@@ -534,6 +574,8 @@ def run_for_app(s, cmd, app, a):
             cmd_promote(s, app, entry, a)
         elif cmd == "listing":
             cmd_listing(s, app, entry, a)
+        elif cmd == "align":
+            cmd_align(s, app, entry, a)
         elif cmd == "reviews":
             cmd_reviews(s, app, entry)
         elif cmd == "reply":
@@ -565,11 +607,11 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps"])
+                                       "vitals", "report", "apps", "align"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
-    p.add_argument("--track", default="internal", choices=TRACKS)
-    p.add_argument("--from-track", default="internal", choices=TRACKS)
+    p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name
+    p.add_argument("--from-track", default="internal")
     p.add_argument("--release-status", default="completed", choices=["completed", "draft"])
     p.add_argument("--rollout", type=float, default=100)
     p.add_argument("--notes-ar", default="")

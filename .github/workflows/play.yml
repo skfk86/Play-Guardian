@@ -12,16 +12,15 @@ on:
         description: 'العملية'
         type: choice
         default: report
-        options: [report, status, reviews, vitals, apps, upload, promote, listing, reply]
+        options: [report, status, reviews, vitals, apps, upload, promote, align, listing, reply]
       app:
         description: 'التطبيق: الاسم القصير في apps.json أو اسم الحزمة (فاضي مع report = كل التطبيقات)'
         type: string
         default: ''
       track:
-        description: 'المسار الهدف'
-        type: choice
+        description: 'المسار الهدف: internal أو alpha أو beta أو production أو اسم مسار اختبار خاص'
+        type: string
         default: internal
-        options: [internal, alpha, beta, production]
       source:
         description: 'upload: وسم الإصدار في مستودع التطبيق (فاضي = آخر إصدار). listing: الفرع (فاضي = الأساسي)'
         type: string
