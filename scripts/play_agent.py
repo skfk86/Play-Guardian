@@ -370,14 +370,19 @@ def cmd_align(s, app, entry, a):
         tracks = e.get("tracks").get("tracks", [])
         prod = next((t for t in tracks if t["track"] == "production"), None)
         live = [r for r in (prod or {}).get("releases", []) if r.get("status") == "completed" and r.get("versionCodes")]
+        if not live:  # app not in production yet: use the newest fully released build on any track
+            live = [r for t in tracks for r in t.get("releases", [])
+                    if r.get("status") == "completed" and r.get("versionCodes")]
         if not live:
-            raise PlayError(0, "ما في نسخة منشورة بالكامل في الإنتاج عشان أنسخها للاختبار.")
+            raise PlayError(0, "ما في أي نسخة منشورة عشان أنسخها لمسارات الاختبار.")
         src = max(live, key=lambda r: max(int(v) for v in r["versionCodes"]))
         top = max(int(v) for v in src["versionCodes"])
         for t in tracks:
             if t["track"] == "production":
                 continue
             before = t.get("releases", [])
+            if not before:
+                continue  # never touch an empty track (e.g. would open an open test to the public)
             codes = [int(v) for r in before for v in r.get("versionCodes", [])]
             if before and all(r.get("status") == "completed" for r in before) and codes and min(codes) >= top:
                 continue  # already current
@@ -393,7 +398,7 @@ def cmd_align(s, app, entry, a):
         raise
     entry.update({"aligned_to": src["versionCodes"], "changed": changed})
     if not changed:
-        say("- كل مسارات الاختبار عليها نسخة الإنتاج أصلًا. ما غيّرت حاجة.")
+        say("- كل مسارات الاختبار عليها أحدث نسخة أصلًا. ما غيّرت حاجة.")
     for c in changed:
         say(f"- **{TRACK_AR.get(c['track'], c['track'])}:** بقت النسخة {','.join(src['versionCodes'])} (كانت: {' ؛ '.join(c['before']) or 'فاضي'})")
 
@@ -404,6 +409,8 @@ def read_txt(p):
 
 def cmd_listing(s, app, entry, a):
     root = pathlib.Path(a.dir)
+    if not root.is_dir():  # apps whose repo is private keep their store files here, under store/<alias>/play
+        root = ROOT / "store" / app["alias"] / "play"
     langs = sorted(d for d in root.iterdir() if d.is_dir()) if root.is_dir() else []
     if not langs:
         raise PlayError(0, f"ما لقيت مجلدات لغات في {a.dir} (مثلاً ar و en-US).")

@@ -107,7 +107,7 @@ jobs:
           ls -lh dist
 
       - name: Check out the app repo (store texts and images)
-        if: env.ACTION == 'listing'
+        if: env.ACTION == 'listing' && steps.app.outputs.repo != ''
         uses: actions/checkout@v4
         with:
           repository: ${{ steps.app.outputs.repo }}
