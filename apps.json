@@ -71,7 +71,7 @@
       "name": "FocusPal",
       "package": "focuspal.com",
       "repo": "",
-      "report": true
+      "report": false
     },
     "productivity": {
       "name": "مساعد الإنتاجية",
@@ -88,7 +88,7 @@
     "kairose": {
       "name": "Kairose",
       "package": "com.kairose.app",
-      "repo": "",
+      "repo": "skfk86/focuspal-app",
       "report": true
     },
     "smartcalc": {
