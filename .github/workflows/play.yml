@@ -12,7 +12,7 @@ on:
         description: 'العملية'
         type: choice
         default: report
-        options: [report, status, reviews, vitals, apps, upload, promote, align, listing, reply, details]
+        options: [report, audit, status, reviews, vitals, apps, upload, promote, align, listing, reply, details]
       app:
         description: 'التطبيق: الاسم القصير في apps.json أو اسم الحزمة (فاضي مع report = كل التطبيقات)'
         type: string

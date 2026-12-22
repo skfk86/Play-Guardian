@@ -24,6 +24,7 @@ Commands:
   vitals    --app A                                 -> crash and ANR rates, last 7 available days
   report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
   apps                                              -> every app this account can see (name + package)
+  audit     [--app A]                               -> read-only: tracks + listing details + reviews + vitals as JSON
   align     --app A                                 -> put the live production version on every testing track
                                                        (replaces old/halted/empty-draft test releases in one edit)
 
@@ -670,6 +671,15 @@ def run_for_app(s, cmd, app, a):
             cmd_vitals(s, app, entry)
         elif cmd == "details":
             cmd_details(s, app, entry)
+        elif cmd == "audit":
+            mark = len(MD)
+            for fn in (cmd_status, cmd_details, cmd_reviews, cmd_vitals):
+                try:
+                    fn(s, app, entry)
+                except PlayError as e:
+                    entry.setdefault("errors", []).append(f"{fn.__name__}: {e.message}")
+            del MD[mark:]
+            say("- (التفاصيل في سطر PLAY_AGENT_JSON)")
         elif cmd == "report":
             mark = len(MD)
             for fn in (cmd_status, cmd_reviews, cmd_vitals):
@@ -698,7 +708,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps", "align", "details"])
+                                       "vitals", "report", "apps", "align", "details", "audit"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name
@@ -734,7 +744,7 @@ def main():
             finish(0)
         if a.app:
             targets = [resolve(a.app)]
-        elif a.command == "report":
+        elif a.command in ("report", "audit"):
             targets = [dict(v, alias=k) for k, v in load_apps().items() if v.get("report", True)]
         else:
             raise PlayError(0, "حدد التطبيق (app).")
