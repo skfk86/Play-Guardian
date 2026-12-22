@@ -243,6 +243,9 @@ class Edit:
     def put(self, path, body):
         return call(self.s, "PUT", f"{self.base}/{path}", json=body)
 
+    def patch(self, path, body):
+        return call(self.s, "PATCH", f"{self.base}/{path}", json=body)
+
     def commit(self):
         try:
             return call(self.s, "POST", f"{self.base}:commit")
@@ -417,7 +420,8 @@ def cmd_listing(s, app, entry, a):
                         raise PlayError(0, f"{lang}/{fname} أطول من {limit} حرف ({len(v)}).")
                     body[key] = v
             if len(body) > 1:
-                e.put(f"listings/{lang}", body)
+                # PATCH keeps the fields that have no file (for example the title) as they are on Play
+                e.patch(f"listings/{lang}", body)
             imgs = []
             img_root = d / "images"
             for itype in IMAGE_TYPES:
