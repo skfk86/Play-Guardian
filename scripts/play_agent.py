@@ -22,6 +22,7 @@ Commands:
   reply     --app A --review-id ID --text TEXT      -> public reply to one review
   vitals    --app A                                 -> crash and ANR rates, last 7 available days
   report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
+  apps                                              -> every app this account can see (name + package)
 
 Use --dry-run to print the requests without calling Google (for testing).
 """
@@ -491,6 +492,24 @@ def cmd_vitals(s, app, entry):
     entry["vitals"] = res
 
 
+def cmd_apps(s):
+    found, token = [], ""
+    while True:
+        url = f"{REP}/apps:search?pageSize=100" + (f"&pageToken={token}" if token else "")
+        data = call(s, "GET", url)
+        for a in data.get("apps", []):
+            found.append({"package": a.get("packageName"), "name": a.get("displayName")})
+        token = data.get("nextPageToken")
+        if not token:
+            break
+    OUT["visible_apps"] = found
+    say(f"#### التطبيقات اللي حساب الخدمة شايفها ({len(found)})")
+    for a in found:
+        say(f"- {a['name']} (`{a['package']}`)")
+    if not found:
+        say("- ولا تطبيق. الدعوة في Play Console ممكن لسه ما اتفعّلت (بتاخد دقائق).")
+
+
 # ---------------------------------------------------------------- main
 
 def run_for_app(s, cmd, app, a):
@@ -537,7 +556,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report"])
+                                       "vitals", "report", "apps"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal", choices=TRACKS)
@@ -568,6 +587,9 @@ def main():
     say(f"## Play Agent: {a.command}" + (" (تجربة بدون اتصال)" if a.dry_run else ""))
     try:
         s = make_session(a.dry_run)
+        if a.command == "apps":
+            cmd_apps(s)
+            finish(0)
         if a.app:
             targets = [resolve(a.app)]
         elif a.command == "report":
