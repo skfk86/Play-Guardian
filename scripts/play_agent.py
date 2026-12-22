@@ -86,6 +86,7 @@ HINTS = [
     ("caller does not have permission", "حساب الخدمة ما عنده صلاحية. راجع الدعوة في Users and permissions."),
     ("package not found", "التطبيق ما موجود في حسابك في جوجل بلاي، أو أول نسخة ما اترفعت يدويًا لسه."),
     ("only releases with status draft", "التطبيق لسه ما اتنشر أبدًا، فجوجل بتقبل النسخ كمسودة (draft) بس. أعد التشغيل بحالة draft وكمّل أول نشر من الكونسول."),
+    ("before you chose your app signing key", "النسخة دي اترفعت قبل تفعيل توقيع جوجل (Play App Signing)، فما بتتنقل لمسار تاني. محتاج بناء جديد موقّع بمفتاح الرفع."),
     ("version code", "رقم النسخة (versionCode) مستخدم قبل كده. لازم بناء جديد برقم أكبر."),
     ("has not been used in project", "الـ API ما مفعّل في مشروع Google Cloud. فعّل Google Play Android Developer API و Google Play Developer Reporting API."),
     ("is disabled", "الـ API ما مفعّل في مشروع Google Cloud."),
@@ -403,6 +404,23 @@ def cmd_align(s, app, entry, a):
         say(f"- **{TRACK_AR.get(c['track'], c['track'])}:** بقت النسخة {','.join(src['versionCodes'])} (كانت: {' ؛ '.join(c['before']) or 'فاضي'})")
 
 
+def cmd_contact(s, app, entry, a):
+    import re
+    email = (a.text or "").strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}", email):
+        raise PlayError(0, f"الإيميل '{email}' ما صحيح.")
+    e = Edit(s, app["package"])
+    try:
+        old = e.get("details").get("contactEmail")
+        call(s, "PATCH", f"{e.base}/details", json={"contactEmail": email})
+        e.commit()
+    except Exception:
+        e.abandon()
+        raise
+    entry.update({"contact_email_before": old, "contact_email": email})
+    say(f"- إيميل التواصل في المتجر بقى `{email}` (كان `{old}`)")
+
+
 def read_txt(p):
     return p.read_text(encoding="utf-8").strip() if p.exists() else None
 
@@ -670,6 +688,8 @@ def run_for_app(s, cmd, app, a):
             cmd_listing(s, app, entry, a)
         elif cmd == "align":
             cmd_align(s, app, entry, a)
+        elif cmd == "contact":
+            cmd_contact(s, app, entry, a)
         elif cmd == "reviews":
             cmd_reviews(s, app, entry)
         elif cmd == "reply":
@@ -715,7 +735,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps", "align", "details", "audit"])
+                                       "vitals", "report", "apps", "align", "details", "audit", "contact"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name
