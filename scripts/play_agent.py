@@ -559,12 +559,71 @@ def cmd_apps(s):
         say("- ولا تطبيق. الدعوة في Play Console ممكن لسه ما اتفعّلت (بتاخد دقائق).")
 
 
+def _avg_rate(rows, keys):
+    vals = [next((r[k] for k in keys if k in r), None) for r in rows or []]
+    vals = [v for v in vals if v is not None and v == v]
+    return sum(vals) / len(vals) if vals else None
+
+
+def compact_report(entry):
+    """One line per app; detail lines only when something needs attention."""
+    flags, details = [], []
+    tracks = {t["track"]: t["releases"] for t in entry.get("tracks", [])}
+    prod = [r for r in tracks.get("production", []) if r.get("versionCodes")]
+    live = [r for r in prod if r.get("status") in ("completed", "inProgress")]
+    top = max((int(v) for r in live for v in r["versionCodes"]), default=None)
+    parts = [f"الإنتاج {live[-1].get('name') or top}" if live else "ما منشور في الإنتاج"]
+    for r in prod:
+        if r.get("status") == "inProgress":
+            parts.append(f"طرح {round(r.get('userFraction', 0) * 100)}%")
+        if r.get("status") == "halted":
+            flags.append("إصدار إنتاج موقوف")
+    if top is not None:
+        old = sorted({t for t, rels in tracks.items() if t != "production" for r in rels
+                      if r.get("status") in ("completed", "inProgress", "halted")
+                      for v in r.get("versionCodes", []) if int(v) < top})
+        if old:
+            flags.append("نسخ قديمة في مسارات الاختبار (" + "، ".join(TRACK_AR.get(t, t.strip()) for t in old)
+                         + ") ممكن تجيب تحذير سياسة")
+    revs = entry.get("reviews", [])
+    unrep = [r for r in revs if not r["replied"]]
+    if revs:
+        parts.append(f"تقييمات جديدة {len(revs)}" + (f" ({len(unrep)} بدون رد)" if unrep else ""))
+    bad = [r for r in unrep if (r["stars"] or 5) <= 3]
+    for r in bad[:5]:
+        details.append(f"{'★' * (r['stars'] or 0)} `{r['id']}`: {r['text'].replace(chr(10), ' ')[:200]}")
+    v = entry.get("vitals") or {}
+    crash = _avg_rate(v.get("crash") if isinstance(v.get("crash"), list) else [], ["userPerceivedCrashRate", "crashRate"])
+    anr = _avg_rate(v.get("anr") if isinstance(v.get("anr"), list) else [], ["userPerceivedAnrRate", "anrRate"])
+    if crash is not None:
+        parts.append(f"أعطال {crash * 100:.2f}%")
+        if crash > 0.0109:
+            flags.append(f"الأعطال {crash * 100:.2f}% فوق حد جوجل 1.09%")
+    if anr is not None:
+        parts.append(f"تجمّد {anr * 100:.2f}%")
+        if anr > 0.0047:
+            flags.append(f"التجمّد {anr * 100:.2f}% فوق حد جوجل 0.47%")
+    if isinstance(v.get("anomalies"), list) and v["anomalies"]:
+        flags.append(f"جوجل رصدت {len(v['anomalies'])} تغيّر غير طبيعي في الأرقام")
+    for err in entry.get("errors", []):
+        h = hint_for(err)
+        flags.append(h or err[:160])
+    entry["flags"] = flags
+    entry["attention"] = bool(flags or bad)
+    icon = "⚠️ " if entry["attention"] else ""
+    say(f"- {icon}**{entry['name']}:** " + " | ".join(parts))
+    for f in flags:
+        say(f"  - {f}")
+    for d in details:
+        say(f"  - {d}")
+
+
 # ---------------------------------------------------------------- main
 
 def run_for_app(s, cmd, app, a):
     entry = {"alias": app["alias"], "package": app["package"], "name": app.get("name", app["alias"])}
     OUT["apps"].append(entry)
-    say(f"### {entry['name']} (`{app['package']}`)")
+    say(f"### {entry['name']} (`{app['package']}`)")  # removed again by the compact report
     try:
         if cmd == "status":
             cmd_status(s, app, entry)
@@ -583,15 +642,17 @@ def run_for_app(s, cmd, app, a):
         elif cmd == "vitals":
             cmd_vitals(s, app, entry)
         elif cmd == "report":
+            mark = len(MD)
             for fn in (cmd_status, cmd_reviews, cmd_vitals):
                 try:
                     fn(s, app, entry)
                 except PlayError as e:
                     entry.setdefault("errors", []).append(e.message)
-                    say(f"- خطأ: {e.message[:200]} {hint_for(e.message)}")
                     low = e.message.lower()
                     if "not found" in low or "permission" in low or "invalid_grant" in low:
                         break  # the next parts would fail the same way
+            del MD[mark - 1:]  # drop the long sections and the app header; write the compact form
+            compact_report(entry)
         entry["ok"] = not entry.get("errors")
     except PlayError as e:
         entry["ok"] = False
@@ -601,7 +662,8 @@ def run_for_app(s, cmd, app, a):
         h = hint_for(e.message)
         if h:
             say(f"- **السبب الغالب:** {h}")
-    say("")
+    if cmd != "report":
+        say("")
 
 
 def main():
@@ -657,6 +719,10 @@ def main():
         say("- ما في تطبيقات مفعّل ليها التقرير في apps.json.")
     for app in targets:
         run_for_app(s, a.command, app, a)
+    if a.command == "report":
+        n = sum(1 for x in OUT["apps"] if x.get("attention"))
+        OUT["attention_count"] = n
+        MD.insert(1, f"{len(OUT['apps'])} تطبيق، {n} محتاج انتباه." if n else f"{len(OUT['apps'])} تطبيق، كلها تمام.")
     if a.dry_run:
         OUT["dry_run_calls"] = len(s.calls)
     # A report always exits 0 so the daily run stays green; real actions fail loudly.

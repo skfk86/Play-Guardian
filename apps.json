@@ -17,85 +17,85 @@
       "name": "code Nile",
       "package": "com.codenile.app",
       "repo": "skfk86/codeNile",
-      "report": false
+      "report": true
     },
     "webnile": {
       "name": "ويب نايل",
       "package": "com.webnile.app",
       "repo": "skfk86/webnile",
-      "report": false
+      "report": true
     },
     "capacitor-nile": {
       "name": "Capacitor Nile",
       "package": "com.nile.capacitor",
       "repo": "skfk86/capacitor-nile",
-      "report": false
+      "report": true
     },
     "ai-nile": {
       "name": "AI Nile",
       "package": "com.ali.ainile",
       "repo": "skfk86/ai-nile",
-      "report": false
+      "report": true
     },
     "banee": {
       "name": "بانِي",
       "package": "com.alloush.banee",
       "repo": "skfk86/banee",
-      "report": false
+      "report": true
     },
     "sarra": {
       "name": "صُرّة",
       "package": "com.sarra.wallet",
       "repo": "skfk86/sarra-wallet",
-      "report": false
+      "report": true
     },
     "wateen": {
       "name": "وتين",
       "package": "com.ali_wateen.fit",
       "repo": "",
-      "report": false
+      "report": true
     },
     "mirsad": {
       "name": "مرصاد",
       "package": "com.mirsad.news",
       "repo": "",
-      "report": false
+      "report": true
     },
     "rosiva": {
       "name": "Rosiva",
       "package": "com.rosiva.app",
       "repo": "skfk86/beauty-ai",
-      "report": false
+      "report": true
     },
     "focuspal": {
       "name": "FocusPal",
       "package": "focuspal.com",
       "repo": "",
-      "report": false
+      "report": true
     },
     "productivity": {
       "name": "مساعد الإنتاجية",
       "package": "aplic3485335.yob",
       "repo": "",
-      "report": false
+      "report": true
     },
     "linguago": {
       "name": "LinguaGo",
       "package": "app3685031.dcp",
       "repo": "",
-      "report": false
+      "report": true
     },
     "kairose": {
       "name": "Kairose",
       "package": "com.kairose.app",
       "repo": "",
-      "report": false
+      "report": true
     },
     "smartcalc": {
       "name": "حسابك الذكي",
       "package": "cv.builder3",
       "repo": "",
-      "report": false
+      "report": true
     }
   }
 }
