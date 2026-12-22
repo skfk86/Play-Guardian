@@ -489,6 +489,15 @@ def cmd_vitals(s, app, entry):
         users = rows[-1].get("distinctUsers")
         say(f"- {label}: متوسط {avg * 100:.2f}% (حد جوجل {bad * 100:.2f}%){warn}"
             + (f"، مستخدمين في آخر يوم: {int(users)}" if users == users and users is not None else ""))
+    try:
+        an = call(s, "GET", f"{REP}/apps/{app['package']}/anomalies?pageSize=20").get("anomalies", [])
+        res["anomalies"] = an
+        if an:
+            say(f"- تنبيهات جوجل على الأرقام (anomalies): {len(an)}")
+            for x in an[:10]:
+                say(f"  - {x.get('metricSet', '').rsplit('/', 1)[-1]} | {json.dumps(x.get('metric', {}), ensure_ascii=False)[:160]}")
+    except PlayError as e:
+        res["anomalies"] = {"error": e.message}
     entry["vitals"] = res
 
 
