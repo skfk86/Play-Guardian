@@ -453,7 +453,9 @@ def cmd_signing(s, app, entry, a):
                     item["signers"] = len(_re.findall(r"certificate SHA-256 digest", txt))
                     say("```\n" + "\n".join(l for l in txt.splitlines() if "digest" in l or "Signer" in l or "DN" in l)[:1500] + "\n```")
                     for k, label in (("SHA1", "SHA-1"), ("SHA256", "SHA-256")):
-                        m = _re.search(r"certificate " + label + r" digest:\s*([0-9a-f]+)", txt)
+                        main = "\n".join(l for l in txt.splitlines() if "Hybrid" not in l)  # the key current devices check
+                        m = _re.search(r"certificate " + label + r" digest:\s*([0-9a-f]+)", main) or \
+                            _re.search(r"certificate " + label + r" digest:\s*([0-9a-f]+)", txt)
                         if m:
                             h = m.group(1).upper()
                             item[k] = ":".join(h[i:i + 2] for i in range(0, len(h), 2))
