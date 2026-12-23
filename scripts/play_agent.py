@@ -445,12 +445,18 @@ def cmd_signing(s, app, entry, a):
                 with tempfile.NamedTemporaryFile(suffix=".apk", delete=False) as f:
                     f.write(r.content)
                     path = f.name
-                txt = subprocess.run(["keytool", "-printcert", "-jarfile", path],
-                                     capture_output=True, text=True).stdout
-                for k in ("SHA1", "SHA256"):
-                    m = _re.search(k + r":\s*([0-9A-F:]+)", txt)
-                    if m:
-                        item[k] = m.group(1)
+                signer = sorted(glob.glob(os.path.join(os.environ.get("ANDROID_HOME", "/usr/local/lib/android/sdk"),
+                                                       "build-tools", "*", "apksigner")))
+                if signer:  # Google signs with APK Signature Scheme v2/v3, which keytool can't read
+                    txt = subprocess.run([signer[-1], "verify", "--print-certs", path],
+                                         capture_output=True, text=True).stdout
+                    for k, label in (("SHA1", "SHA-1"), ("SHA256", "SHA-256")):
+                        m = _re.search(r"certificate " + label + r" digest:\s*([0-9a-f]+)", txt)
+                        if m:
+                            h = m.group(1).upper()
+                            item[k] = ":".join(h[i:i + 2] for i in range(0, len(h), 2))
+                else:
+                    item["apksigner"] = "missing"
             else:
                 item["download_error"] = r.status_code
         out.append(item)
