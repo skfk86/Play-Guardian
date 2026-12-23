@@ -25,6 +25,7 @@ Commands:
   report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
   apps                                              -> every app this account can see (name + package)
   audit     [--app A]                               -> read-only: tracks + listing details + reviews + vitals as JSON
+  signing   --app A [--text VERSION_CODE]           -> read-only: SHA-1/SHA-256 of the Play App Signing key
   align     --app A                                 -> put the live production version on every testing track
                                                        (replaces old/halted/empty-draft test releases in one edit)
 
@@ -404,6 +405,50 @@ def cmd_align(s, app, entry, a):
         say(f"- **{TRACK_AR.get(c['track'], c['track'])}:** بقت النسخة {','.join(src['versionCodes'])} (كانت: {' ؛ '.join(c['before']) or 'فاضي'})")
 
 
+def cmd_signing(s, app, entry, a):
+    """Read-only: SHA-1/SHA-256 of the key Google signs the app with (Play App Signing).
+    Takes the version code from --text, else the newest one on any track."""
+    import subprocess, tempfile, re as _re
+    vc = (a.text or "").strip()
+    if not vc:
+        e = Edit(s, app["package"])
+        try:
+            tracks = e.get("tracks").get("tracks", [])
+        finally:
+            e.abandon()
+        codes = [int(c) for t in tracks for r in t.get("releases", []) for c in r.get("versionCodes", [])]
+        if not codes:
+            raise PlayError(0, "ما في أي نسخة مرفوعة عشان أقرأ منها شهادة التوقيع.")
+        vc = str(max(codes))
+    base = f"{API}/{app['package']}/generatedApks/{vc}"
+    sets = call(s, "GET", base).get("generatedApks", [])
+    if not sets:
+        raise PlayError(0, f"جوجل لسه ما جهّز ملفات النسخة {vc}. جرّب بعد شوية.")
+    out = []
+    for g in sets:
+        item = {"certificateSha256Hash": g.get("certificateSha256Hash", "")}
+        uni = (g.get("generatedUniversalApk") or {}).get("downloadId")
+        if uni:
+            r = s.request("GET", f"{base}/downloads/{uni}:download?alt=media", timeout=600)
+            if r.status_code < 400:
+                with tempfile.NamedTemporaryFile(suffix=".apk", delete=False) as f:
+                    f.write(r.content)
+                    path = f.name
+                txt = subprocess.run(["keytool", "-printcert", "-jarfile", path],
+                                     capture_output=True, text=True).stdout
+                for k in ("SHA1", "SHA256"):
+                    m = _re.search(k + r":\s*([0-9A-F:]+)", txt)
+                    if m:
+                        item[k] = m.group(1)
+            else:
+                item["download_error"] = r.status_code
+        out.append(item)
+    entry.update({"version_code": vc, "signing": out})
+    for it in out:
+        say(f"- SHA-1: `{it.get('SHA1', 'ما قدرت أقراها')}`")
+        say(f"- SHA-256: `{it.get('SHA256', it.get('certificateSha256Hash', ''))}`")
+
+
 def cmd_contact(s, app, entry, a):
     import re
     email = (a.text or "").strip()
@@ -731,6 +776,8 @@ def run_for_app(s, cmd, app, a):
             cmd_contact(s, app, entry, a)
         elif cmd == "testers":
             cmd_testers(s, app, entry, a)
+        elif cmd == "signing":
+            cmd_signing(s, app, entry, a)
         elif cmd == "reviews":
             cmd_reviews(s, app, entry)
         elif cmd == "reply":
@@ -776,7 +823,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps", "align", "details", "audit", "contact", "testers"])
+                                       "vitals", "report", "apps", "align", "details", "audit", "contact", "testers", "signing"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name
