@@ -450,6 +450,8 @@ def cmd_signing(s, app, entry, a):
                 if signer:  # Google signs with APK Signature Scheme v2/v3, which keytool can't read
                     txt = subprocess.run([signer[-1], "verify", "--print-certs", path],
                                          capture_output=True, text=True).stdout
+                    item["signers"] = len(_re.findall(r"certificate SHA-256 digest", txt))
+                    say("```\n" + "\n".join(l for l in txt.splitlines() if "digest" in l or "Signer" in l or "DN" in l)[:1500] + "\n```")
                     for k, label in (("SHA1", "SHA-1"), ("SHA256", "SHA-256")):
                         m = _re.search(r"certificate " + label + r" digest:\s*([0-9a-f]+)", txt)
                         if m:
