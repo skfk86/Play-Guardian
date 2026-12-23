@@ -436,10 +436,15 @@ def cmd_testers(s, app, entry, a):
         except PlayError as err:
             raise PlayError(err.status, f"مسار '{track}' (المسارات الموجودة: {', '.join(names)}): {err.message}")
         groups = list(cur.get("googleGroups", []))
-        entry.update({"track": track, "tracks_available": names, "google_groups_before": groups})
+        entry.update({"track": track, "tracks_available": names, "google_groups_before": list(groups)})
         if group and group not in groups:
             groups.append(group)
-            e.put(f"testers/{track}", {"googleGroups": groups})
+            try:
+                e.put(f"testers/{track}", {"googleGroups": groups})
+            except PlayError as err:
+                if "upgraded to use open or closed testing" in err.message:
+                    raise PlayError(err.status, "جوجل ما بتسمح بتعديل مختبري المسار ده من الـ API. أضف القروب من Play Console: الاختبار المغلق > المسار > المختبِرون > مجموعات Google.")
+                raise
             e.commit()
             entry["added"] = group
         else:
