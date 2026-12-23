@@ -421,6 +421,40 @@ def cmd_contact(s, app, entry, a):
     say(f"- إيميل التواصل في المتجر بقى `{email}` (كان `{old}`)")
 
 
+def cmd_testers(s, app, entry, a):
+    """Show the Google Groups on a testing track; with --text, add that group to it."""
+    import re
+    group = (a.text or "").strip().lower()
+    if group and not re.fullmatch(r"[a-z0-9._-]+@(googlegroups\.com|[a-z0-9.-]+\.[a-z]{2,})", group):
+        raise PlayError(0, f"عنوان القروب '{group}' ما صحيح.")
+    track = a.track or "alpha"
+    e = Edit(s, app["package"])
+    try:
+        names = [t["track"] for t in e.get("tracks").get("tracks", [])]
+        try:
+            cur = e.get(f"testers/{track}")
+        except PlayError as err:
+            raise PlayError(err.status, f"مسار '{track}' (المسارات الموجودة: {', '.join(names)}): {err.message}")
+        groups = list(cur.get("googleGroups", []))
+        entry.update({"track": track, "tracks_available": names, "google_groups_before": groups})
+        if group and group not in groups:
+            groups.append(group)
+            e.put(f"testers/{track}", {"googleGroups": groups})
+            e.commit()
+            entry["added"] = group
+        else:
+            e.abandon()
+    except Exception:
+        e.abandon()
+        raise
+    entry["google_groups"] = groups
+    entry["opt_in_url"] = f"https://play.google.com/apps/testing/{app['package']}"
+    say(f"- المسار `{track}`: قروبات المختبرين {', '.join(groups) or 'ما في'}")
+    if entry.get("added"):
+        say(f"- اتضاف القروب `{group}`")
+    say(f"- رابط الانضمام للاختبار: {entry['opt_in_url']}")
+
+
 def read_txt(p):
     return p.read_text(encoding="utf-8").strip() if p.exists() else None
 
@@ -690,6 +724,8 @@ def run_for_app(s, cmd, app, a):
             cmd_align(s, app, entry, a)
         elif cmd == "contact":
             cmd_contact(s, app, entry, a)
+        elif cmd == "testers":
+            cmd_testers(s, app, entry, a)
         elif cmd == "reviews":
             cmd_reviews(s, app, entry)
         elif cmd == "reply":
@@ -735,7 +771,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps", "align", "details", "audit", "contact"])
+                                       "vitals", "report", "apps", "align", "details", "audit", "contact", "testers"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name

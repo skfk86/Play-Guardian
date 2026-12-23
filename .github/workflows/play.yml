@@ -12,7 +12,7 @@ on:
         description: 'العملية'
         type: choice
         default: report
-        options: [report, audit, status, reviews, vitals, apps, upload, promote, align, listing, reply, details, contact]
+        options: [report, audit, status, reviews, vitals, apps, upload, promote, align, listing, reply, details, contact, testers]
       app:
         description: 'التطبيق: الاسم القصير في apps.json أو اسم الحزمة (فاضي مع report = كل التطبيقات)'
         type: string
@@ -47,7 +47,7 @@ on:
         type: string
         default: ''
       text:
-        description: 'reply: نص الرد على التقييم. contact: إيميل التواصل الجديد'
+        description: 'reply: نص الرد على التقييم. contact: إيميل التواصل الجديد. testers: إيميل قروب جوجل يتضاف للمسار'
         type: string
         default: ''
   schedule:
@@ -138,4 +138,5 @@ jobs:
           [ "$ACTION" = "promote" ] && ARGS+=(--from-track "${TARGET:-internal}")
           [ "$ACTION" = "reply" ] && ARGS+=(--review-id "$TARGET" --text "$TEXT")
           [ "$ACTION" = "contact" ] && ARGS+=(--text "$TEXT")
+          [ "$ACTION" = "testers" ] && ARGS+=(--text "$TEXT")
           python scripts/play_agent.py "$ACTION" "${ARGS[@]}"
