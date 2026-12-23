@@ -428,6 +428,17 @@ def cmd_signing(s, app, entry, a):
     for g in sets:
         item = {"certificateSha256Hash": g.get("certificateSha256Hash", "")}
         uni = (g.get("generatedUniversalApk") or {}).get("downloadId")
+        if not uni:  # any Google-signed split carries the same certificate
+            for sp in g.get("generatedSplitApks", []) or []:
+                if sp.get("downloadId"):
+                    uni = sp["downloadId"]
+                    break
+        if not uni:
+            for sa in g.get("generatedStandaloneApks", []) or []:
+                if sa.get("downloadId"):
+                    uni = sa["downloadId"]
+                    break
+        item["keys"] = sorted(g.keys())
         if uni:
             r = s.request("GET", f"{base}/downloads/{uni}:download?alt=media", timeout=600)
             if r.status_code < 400:
