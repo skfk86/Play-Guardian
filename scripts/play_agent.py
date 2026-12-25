@@ -629,12 +629,14 @@ def cmd_subcreate(s, app, entry, a):
         raise PlayError(0, "ما في اشتراك قالب ننسخ منه الإعدادات.")
     tbp = next((b for b in tpl.get("basePlans", []) if (b.get("autoRenewingBasePlanType") or {}).get("billingPeriodDuration") == "P1M"), tpl["basePlans"][0])
     regions = [r["regionCode"] for r in tbp.get("regionalConfigs", [])]
-    ver = (tpl.get("regionsVersion") or {}).get("version", "2022/02")
+    VER = [(tpl.get("regionsVersion") or {}).get("version", "2022/02")]
     done = []
 
     def convert(usd):
         units, _, frac = f"{usd:.2f}".partition(".")
         r = call(s, "POST", f"{API}/{pkg}/pricing:convertRegionPrices", json={"price": {"currencyCode": "USD", "units": units, "nanos": int(frac) * 10**7}})
+        if (r.get("regionVersion") or {}).get("version"):
+            VER[0] = r["regionVersion"]["version"]  # the prices are in this version's currencies
         return r.get("convertedRegionPrices", {}), r.get("convertedOtherRegionsPrice", {})
 
     def base_plan(bp_id, period, usd):
@@ -658,7 +660,7 @@ def cmd_subcreate(s, app, entry, a):
                 "basePlans": [base_plan("monthly", "P1M", float(m)), base_plan("yearly", "P1Y", float(y))]}
         if tpl.get("taxAndComplianceSettings"):
             body["taxAndComplianceSettings"] = tpl["taxAndComplianceSettings"]
-        call(s, "POST", f"{API}/{pkg}/subscriptions?productId={pid}&regionsVersion.version={ver}", json=body)
+        call(s, "POST", f"{API}/{pkg}/subscriptions?productId={pid}&regionsVersion.version={VER[0]}", json=body)
         states = []
         for bp_id in ("monthly", "yearly"):
             call(s, "POST", f"{API}/{pkg}/subscriptions/{pid}/basePlans/{bp_id}:activate", json={})
