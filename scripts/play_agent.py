@@ -671,9 +671,9 @@ def cmd_subcreate(s, app, entry, a):
             except PlayError as e:
                 import re
                 m = re.search(r"(\w+): Price for ([A-Z]{2}) must be between .*? and (.+?), found", e.message)
-                if not m:
+                if not mm:
                     raise
-                bp_id, rc, mx = m.group(1), m.group(2), m.group(3)
+                bp_id, rc, mx = mm.group(1), mm.group(2), mm.group(3)
                 digits = re.sub(r"[^0-9.]", "", mx.replace(",", ""))
                 units, _, frac = digits.partition(".")
                 for bp in body["basePlans"]:
