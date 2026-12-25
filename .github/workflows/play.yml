@@ -12,7 +12,7 @@ on:
         description: 'العملية'
         type: choice
         default: report
-        options: [report, audit, status, reviews, vitals, apps, upload, promote, align, listing, reply, details, contact, testers, signing, subs]
+        options: [report, audit, status, reviews, vitals, apps, upload, promote, align, listing, reply, details, contact, testers, signing, subs, subcreate]
       app:
         description: 'التطبيق: الاسم القصير في apps.json أو اسم الحزمة (فاضي مع report = كل التطبيقات)'
         type: string
@@ -140,4 +140,5 @@ jobs:
           [ "$ACTION" = "contact" ] && ARGS+=(--text "$TEXT")
           [ "$ACTION" = "testers" ] && ARGS+=(--text "$TEXT")
           [ "$ACTION" = "signing" ] && ARGS+=(--text "$TEXT")
+          [ "$ACTION" = "subcreate" ] && ARGS+=(--text "$TEXT" --name "$TARGET")
           python scripts/play_agent.py "$ACTION" "${ARGS[@]}"

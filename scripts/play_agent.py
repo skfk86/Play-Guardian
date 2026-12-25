@@ -25,6 +25,7 @@ Commands:
   report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
   apps                                              -> every app this account can see (name + package)
   audit     [--app A]                               -> read-only: tracks + listing details + reviews + vitals as JSON
+  subcreate --app A --name TEMPLATE --text 'id|m|y|title;...' -> create new subscriptions (skips existing)
   subs      --app A                                 -> read-only: subscriptions, base plans, state, US price
   signing   --app A [--text VERSION_CODE]           -> read-only: SHA-1/SHA-256 of the Play App Signing key
   align     --app A                                 -> put the live production version on every testing track
@@ -616,6 +617,58 @@ def cmd_subs(s, app, entry):
             say(f"  - {bp['basePlanId']}: {bp['state']} · {bp['period']} · US {bp['us'] or '-'} · {bp['regions']} منطقة")
 
 
+def cmd_subcreate(s, app, entry, a):
+    """create subscriptions modelled on an existing one, with prices converted by Google from USD.
+    --text "productId|monthlyUSD|yearlyUSD|title;..."  --name TEMPLATE_PRODUCT_ID
+    Never touches an existing product: one that exists is skipped."""
+    pkg = app["package"]
+    tpl_id = a.name or ""
+    existing = {x.get("productId"): x for x in (call(s, "GET", f"{API}/{pkg}/subscriptions?pageSize=100", ok_empty=True) or {}).get("subscriptions", [])}
+    tpl = existing.get(tpl_id) if tpl_id else next(iter(existing.values()), None)
+    if not tpl:
+        raise PlayError(0, "ما في اشتراك قالب ننسخ منه الإعدادات.")
+    tbp = next((b for b in tpl.get("basePlans", []) if (b.get("autoRenewingBasePlanType") or {}).get("billingPeriodDuration") == "P1M"), tpl["basePlans"][0])
+    regions = [r["regionCode"] for r in tbp.get("regionalConfigs", [])]
+    ver = (tpl.get("regionsVersion") or {}).get("version", "2022/02")
+    done = []
+
+    def convert(usd):
+        units, _, frac = f"{usd:.2f}".partition(".")
+        r = call(s, "POST", f"{API}/{pkg}/pricing:convertRegionPrices", json={"price": {"currencyCode": "USD", "units": units, "nanos": int(frac) * 10**7}})
+        return r.get("convertedRegionPrices", {}), r.get("convertedOtherRegionsPrice", {})
+
+    def base_plan(bp_id, period, usd):
+        conv, other = convert(usd)
+        ar = dict(tbp.get("autoRenewingBasePlanType") or {})
+        ar["billingPeriodDuration"] = period
+        regs = [{"regionCode": rc, "newSubscriberAvailability": True, "price": conv[rc]["price"]} for rc in regions if rc in conv]
+        bp = {"basePlanId": bp_id, "autoRenewingBasePlanType": ar, "regionalConfigs": regs}
+        if tbp.get("otherRegionsConfig") and other:
+            bp["otherRegionsConfig"] = {"usdPrice": other.get("usdPrice"), "eurPrice": other.get("eurPrice"), "newSubscriberAvailability": True}
+        return bp
+
+    for spec in [x for x in (a.text or "").split(";") if x.strip()]:
+        pid, m, y, title = [t.strip() for t in spec.split("|")]
+        if pid in existing:
+            done.append({"productId": pid, "result": "موجود من قبل، ما اتلمس"})
+            say(f"- **{pid}:** موجود من قبل، ما اتلمس")
+            continue
+        body = {"packageName": pkg, "productId": pid,
+                "listings": [{"languageCode": l.get("languageCode"), "title": title, "benefits": l.get("benefits", []) if False else []} for l in tpl.get("listings", [])[:1]],
+                "basePlans": [base_plan("monthly", "P1M", float(m)), base_plan("yearly", "P1Y", float(y))]}
+        if tpl.get("taxAndComplianceSettings"):
+            body["taxAndComplianceSettings"] = tpl["taxAndComplianceSettings"]
+        call(s, "POST", f"{API}/{pkg}/subscriptions?productId={pid}&regionsVersion.version={ver}", json=body)
+        states = []
+        for bp_id in ("monthly", "yearly"):
+            call(s, "POST", f"{API}/{pkg}/subscriptions/{pid}/basePlans/{bp_id}:activate", json={})
+            states.append(bp_id + ":ACTIVE")
+        n = len(body["basePlans"][0]["regionalConfigs"])
+        done.append({"productId": pid, "result": "اتعمل", "monthly_usd": m, "yearly_usd": y, "regions": n, "states": states})
+        say(f"- **{pid}** ({title}): اتعمل وفعّال · شهري {m}$ · سنوي {y}$ · {n} منطقة")
+    entry["created"] = done
+
+
 def cmd_details(s, app, entry):
     e = Edit(s, app["package"])
     try:
@@ -835,6 +888,8 @@ def run_for_app(s, cmd, app, a):
             cmd_signing(s, app, entry, a)
         elif cmd == "subs":
             cmd_subs(s, app, entry)
+        elif cmd == "subcreate":
+            cmd_subcreate(s, app, entry, a)
         elif cmd == "reviews":
             cmd_reviews(s, app, entry)
         elif cmd == "reply":
@@ -880,7 +935,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps", "align", "details", "audit", "contact", "testers", "signing", "subs"])
+                                       "vitals", "report", "apps", "align", "details", "audit", "contact", "testers", "signing", "subs", "subcreate"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name
