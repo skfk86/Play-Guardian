@@ -663,13 +663,34 @@ def cmd_subcreate(s, app, entry, a):
                 "basePlans": [base_plan("monthly", "P1M", float(m)), base_plan("yearly", "P1Y", float(y))]}
         if tpl.get("taxAndComplianceSettings"):
             body["taxAndComplianceSettings"] = tpl["taxAndComplianceSettings"]
-        call(s, "POST", f"{API}/{pkg}/subscriptions?productId={pid}&regionsVersion.version={VER[0]}", json=body)
+        clamped = []
+        for _try in range(25):  # a converted price above a country's Play maximum is set to that maximum
+            try:
+                call(s, "POST", f"{API}/{pkg}/subscriptions?productId={pid}&regionsVersion.version={VER[0]}", json=body)
+                break
+            except PlayError as e:
+                import re
+                m = re.search(r"(\w+): Price for ([A-Z]{2}) must be between .*? and (.+?), found", e.message)
+                if not m:
+                    raise
+                bp_id, rc, mx = m.group(1), m.group(2), m.group(3)
+                digits = re.sub(r"[^0-9.]", "", mx.replace(",", ""))
+                units, _, frac = digits.partition(".")
+                for bp in body["basePlans"]:
+                    if bp["basePlanId"] != bp_id:
+                        continue
+                    for rcfg in bp["regionalConfigs"]:
+                        if rcfg["regionCode"] == rc:
+                            rcfg["price"] = {"currencyCode": rcfg["price"]["currencyCode"], "units": units or "0", "nanos": int((frac + "000000000")[:9]) if frac else 0}
+                clamped.append(f"{bp_id}:{rc}={mx}")
+        else:
+            raise PlayError(0, "أسعار كتير فوق الحد الأقصى")
         states = []
         for bp_id in ("monthly", "yearly"):
             call(s, "POST", f"{API}/{pkg}/subscriptions/{pid}/basePlans/{bp_id}:activate", json={})
             states.append(bp_id + ":ACTIVE")
         n = len(body["basePlans"][0]["regionalConfigs"])
-        done.append({"productId": pid, "result": "اتعمل", "monthly_usd": m, "yearly_usd": y, "regions": n, "states": states})
+        done.append({"productId": pid, "result": "اتعمل", "monthly_usd": m, "yearly_usd": y, "regions": n, "states": states, "clamped": clamped})
         say(f"- **{pid}** ({title}): اتعمل وفعّال · شهري {m}$ · سنوي {y}$ · {n} منطقة")
     entry["created"] = done
 
