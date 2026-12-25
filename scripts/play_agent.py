@@ -25,6 +25,7 @@ Commands:
   report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
   apps                                              -> every app this account can see (name + package)
   audit     [--app A]                               -> read-only: tracks + listing details + reviews + vitals as JSON
+  subs      --app A                                 -> read-only: subscriptions, base plans, state, US price
   signing   --app A [--text VERSION_CODE]           -> read-only: SHA-1/SHA-256 of the Play App Signing key
   align     --app A                                 -> put the live production version on every testing track
                                                        (replaces old/halted/empty-draft test releases in one edit)
@@ -582,6 +583,39 @@ def _ts(c):
     return dt.datetime.fromtimestamp(int(sec), dt.timezone.utc).strftime("%Y-%m-%d") if sec else "-"
 
 
+def cmd_subs(s, app, entry):
+    """read-only: subscriptions, their base plans, state, billing period and the US price"""
+    pkg = app["package"]
+    data = call(s, "GET", f"{API}/{pkg}/subscriptions?pageSize=100", ok_empty=True) or {}
+    out = []
+    for sub in data.get("subscriptions", []):
+        item = {"productId": sub.get("productId"), "basePlans": []}
+        titles = [l.get("title") for l in sub.get("listings", [])]
+        item["titles"] = titles
+        for bp in sub.get("basePlans", []):
+            ar = bp.get("autoRenewingBasePlanType") or {}
+            pp = bp.get("prepaidBasePlanType") or {}
+            regs = bp.get("regionalConfigs", [])
+            us = next((r for r in regs if r.get("regionCode") == "US"), None)
+            price = ""
+            if us and us.get("price"):
+                pr = us["price"]
+                price = f"{pr.get('units', '0')}.{str(pr.get('nanos', 0) // 10**7).zfill(2)} {pr.get('currencyCode', '')}"
+            item["basePlans"].append({"basePlanId": bp.get("basePlanId"), "state": bp.get("state"),
+                                      "period": ar.get("billingPeriodDuration") or pp.get("billingPeriodDuration"),
+                                      "us": price, "regions": len(regs),
+                                      "offers": None})
+        out.append(item)
+    entry["subscriptions"] = out
+    say("#### الاشتراكات")
+    if not out:
+        say("- ما في اشتراكات.")
+    for it in out:
+        say(f"- **{it['productId']}** ({', '.join(t for t in it['titles'] if t)})")
+        for bp in it["basePlans"]:
+            say(f"  - {bp['basePlanId']}: {bp['state']} · {bp['period']} · US {bp['us'] or '-'} · {bp['regions']} منطقة")
+
+
 def cmd_details(s, app, entry):
     e = Edit(s, app["package"])
     try:
@@ -799,6 +833,8 @@ def run_for_app(s, cmd, app, a):
             cmd_testers(s, app, entry, a)
         elif cmd == "signing":
             cmd_signing(s, app, entry, a)
+        elif cmd == "subs":
+            cmd_subs(s, app, entry)
         elif cmd == "reviews":
             cmd_reviews(s, app, entry)
         elif cmd == "reply":
@@ -844,7 +880,7 @@ def run_for_app(s, cmd, app, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["resolve", "status", "upload", "promote", "listing", "reviews", "reply",
-                                       "vitals", "report", "apps", "align", "details", "audit", "contact", "testers", "signing"])
+                                       "vitals", "report", "apps", "align", "details", "audit", "contact", "testers", "signing", "subs"])
     p.add_argument("--app", default="")
     p.add_argument("--aab", default="dist")
     p.add_argument("--track", default="internal")  # standard track or a custom closed-testing track name
