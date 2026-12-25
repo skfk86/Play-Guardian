@@ -643,6 +643,9 @@ def cmd_subcreate(s, app, entry, a):
         conv, other = convert(usd)
         ar = dict(tbp.get("autoRenewingBasePlanType") or {})
         ar["billingPeriodDuration"] = period
+        if period != "P1M":  # Google allows only one legacy-compatible base plan per subscription
+            ar.pop("legacyCompatible", None)
+            ar.pop("legacyCompatibleSubscriptionOfferId", None)
         regs = [{"regionCode": rc, "newSubscriberAvailability": True, "price": conv[rc]["price"]} for rc in regions if rc in conv]
         bp = {"basePlanId": bp_id, "autoRenewingBasePlanType": ar, "regionalConfigs": regs}
         if tbp.get("otherRegionsConfig") and other:
