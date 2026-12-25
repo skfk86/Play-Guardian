@@ -25,7 +25,7 @@ Commands:
   report    [--app A]                               -> status + reviews + vitals (all apps when no --app)
   apps                                              -> every app this account can see (name + package)
   audit     [--app A]                               -> read-only: tracks + listing details + reviews + vitals as JSON
-  subcreate --app A --name TEMPLATE --text 'id|m|y|title;...' -> create new subscriptions (skips existing)
+  subcreate --app A [--name TEMPLATE] --text 'id|m|y|title[|trialDays];...' -> create subscriptions (skips existing; no template = all regions)
   subs      --app A                                 -> read-only: subscriptions, base plans, state, US price
   signing   --app A [--text VERSION_CODE]           -> read-only: SHA-1/SHA-256 of the Play App Signing key
   align     --app A                                 -> put the live production version on every testing track
@@ -618,18 +618,29 @@ def cmd_subs(s, app, entry):
 
 
 def cmd_subcreate(s, app, entry, a):
-    """create subscriptions modelled on an existing one, with prices converted by Google from USD.
-    --text "productId|monthlyUSD|yearlyUSD|title;..."  --name TEMPLATE_PRODUCT_ID
+    """create subscriptions with a monthly and a yearly base plan, prices converted by Google from USD.
+    --text "productId|monthlyUSD|yearlyUSD|title[|trialDays];..."  --name TEMPLATE_PRODUCT_ID (optional)
+    With no template (an app with no subscription yet) every region that Google offers is used.
+    trialDays > 0 adds a free-trial offer for new subscribers on the yearly plan.
     Never touches an existing product: one that exists is skipped."""
+    import re
     pkg = app["package"]
     tpl_id = a.name or ""
     existing = {x.get("productId"): x for x in (call(s, "GET", f"{API}/{pkg}/subscriptions?pageSize=100", ok_empty=True) or {}).get("subscriptions", [])}
     tpl = existing.get(tpl_id) if tpl_id else next(iter(existing.values()), None)
-    if not tpl:
-        raise PlayError(0, "ما في اشتراك قالب ننسخ منه الإعدادات.")
-    tbp = next((b for b in tpl.get("basePlans", []) if (b.get("autoRenewingBasePlanType") or {}).get("billingPeriodDuration") == "P1M"), tpl["basePlans"][0])
-    regions = [r["regionCode"] for r in tbp.get("regionalConfigs", [])]
-    VER = [(tpl.get("regionsVersion") or {}).get("version", "2022/02")]
+    tbp = None
+    if tpl:
+        tbp = next((b for b in tpl.get("basePlans", []) if (b.get("autoRenewingBasePlanType") or {}).get("billingPeriodDuration") == "P1M"), tpl["basePlans"][0])
+    VER = [(tpl.get("regionsVersion") or {}).get("version", "2022/02") if tpl else "2022/02"]
+    lang = None
+    if tpl and tpl.get("listings"):
+        lang = tpl["listings"][0].get("languageCode")
+    if not lang:
+        e = Edit(s, pkg)
+        try:
+            lang = (e.get("details") or {}).get("defaultLanguage") or "en-US"
+        finally:
+            e.abandon()
     done = []
 
     def convert(usd):
@@ -641,40 +652,66 @@ def cmd_subcreate(s, app, entry, a):
 
     def base_plan(bp_id, period, usd):
         conv, other = convert(usd)
-        ar = dict(tbp.get("autoRenewingBasePlanType") or {})
+        if tbp:
+            ar = dict(tbp.get("autoRenewingBasePlanType") or {})
+            regions = [r["regionCode"] for r in tbp.get("regionalConfigs", [])]
+        else:
+            ar = {"legacyCompatible": True} if period == "P1M" else {}
+            regions = sorted(conv)
         ar["billingPeriodDuration"] = period
         if period != "P1M":  # Google allows only one legacy-compatible base plan per subscription
             ar.pop("legacyCompatible", None)
             ar.pop("legacyCompatibleSubscriptionOfferId", None)
         regs = [{"regionCode": rc, "newSubscriberAvailability": True, "price": conv[rc]["price"]} for rc in regions if rc in conv]
         bp = {"basePlanId": bp_id, "autoRenewingBasePlanType": ar, "regionalConfigs": regs}
-        if tbp.get("otherRegionsConfig") and other:
+        if other and (not tbp or tbp.get("otherRegionsConfig")):
             bp["otherRegionsConfig"] = {"usdPrice": other.get("usdPrice"), "eurPrice": other.get("eurPrice"), "newSubscriberAvailability": True}
         return bp
 
+    def trial_offer(pid, bp, days):
+        oid = f"trial{days}d"
+        regions = [r["regionCode"] for r in bp["regionalConfigs"]]
+        phase = {"recurrenceCount": 1, "duration": f"P{days}D",
+                 "regionalConfigs": [{"regionCode": rc, "free": {}} for rc in regions]}
+        body = {"packageName": pkg, "productId": pid, "basePlanId": bp["basePlanId"], "offerId": oid,
+                "phases": [phase],
+                "targeting": {"acquisitionRule": {"scope": {"thisSubscription": {}}}},
+                "regionalConfigs": [{"regionCode": rc, "newSubscriberAvailability": True} for rc in regions]}
+        if bp.get("otherRegionsConfig"):
+            phase["otherRegionsConfig"] = {"free": {}}
+            body["otherRegionsConfig"] = {"otherRegionsNewSubscriberAvailability": True}
+        base = f"{API}/{pkg}/subscriptions/{pid}/basePlans/{bp['basePlanId']}/offers"
+        call(s, "POST", f"{base}?offerId={oid}&regionsVersion.version={VER[0]}", json=body)
+        call(s, "POST", f"{base}/{oid}:activate", json={})
+        return oid
+
     for spec in [x for x in (a.text or "").split(";") if x.strip()]:
-        pid, m, y, title = [t.strip() for t in spec.split("|")]
+        parts = [t.strip() for t in spec.split("|")]
+        pid, m, y, title = parts[:4]
+        trial = int(parts[4]) if len(parts) > 4 and parts[4] else 0
         if pid in existing:
             done.append({"productId": pid, "result": "موجود من قبل، ما اتلمس"})
             say(f"- **{pid}:** موجود من قبل، ما اتلمس")
             continue
         body = {"packageName": pkg, "productId": pid,
-                "listings": [{"languageCode": l.get("languageCode"), "title": title, "benefits": l.get("benefits", []) if False else []} for l in tpl.get("listings", [])[:1]],
+                "listings": [{"languageCode": lang, "title": title}],
                 "basePlans": [base_plan("monthly", "P1M", float(m)), base_plan("yearly", "P1Y", float(y))]}
-        if tpl.get("taxAndComplianceSettings"):
+        if tpl and tpl.get("taxAndComplianceSettings"):
             body["taxAndComplianceSettings"] = tpl["taxAndComplianceSettings"]
         clamped = []
-        for _try in range(25):  # a converted price above a country's Play maximum is set to that maximum
+        for _try in range(40):  # a converted price outside a country's Play range is set to that limit
             try:
                 call(s, "POST", f"{API}/{pkg}/subscriptions?productId={pid}&regionsVersion.version={VER[0]}", json=body)
                 break
             except PlayError as e:
-                import re
-                m = re.search(r"(\w+): Price for ([A-Z]{2}) must be between .*? and (.+?), found", e.message)
+                mm = re.search(r"(\w+): Price for ([A-Z]{2}) must be between (.+?) and (.+?), found (.+?)(?:\.|$)", e.message)
                 if not mm:
                     raise
-                bp_id, rc, mx = mm.group(1), mm.group(2), mm.group(3)
-                digits = re.sub(r"[^0-9.]", "", mx.replace(",", ""))
+                bp_id, rc, lo, hi = mm.group(1), mm.group(2), mm.group(3), mm.group(4)
+                num = lambda t: float(re.sub(r"[^0-9.]", "", t.replace(",", "")) or 0)
+                found = num(mm.group(5))
+                lim = hi if found > num(hi) else lo
+                digits = re.sub(r"[^0-9.]", "", lim.replace(",", ""))
                 units, _, frac = digits.partition(".")
                 for bp in body["basePlans"]:
                     if bp["basePlanId"] != bp_id:
@@ -682,16 +719,25 @@ def cmd_subcreate(s, app, entry, a):
                     for rcfg in bp["regionalConfigs"]:
                         if rcfg["regionCode"] == rc:
                             rcfg["price"] = {"currencyCode": rcfg["price"]["currencyCode"], "units": units or "0", "nanos": int((frac + "000000000")[:9]) if frac else 0}
-                clamped.append(f"{bp_id}:{rc}={mx}")
+                clamped.append(f"{bp_id}:{rc}={lim}")
         else:
-            raise PlayError(0, "أسعار كتير فوق الحد الأقصى")
+            raise PlayError(0, "أسعار كتير خارج الحدود")
         states = []
         for bp_id in ("monthly", "yearly"):
             call(s, "POST", f"{API}/{pkg}/subscriptions/{pid}/basePlans/{bp_id}:activate", json={})
             states.append(bp_id + ":ACTIVE")
+        offer, offer_err = None, None
+        if trial > 0:
+            try:
+                offer = trial_offer(pid, body["basePlans"][1], trial)
+            except PlayError as e:
+                offer_err = e.message[:300]
         n = len(body["basePlans"][0]["regionalConfigs"])
-        done.append({"productId": pid, "result": "اتعمل", "monthly_usd": m, "yearly_usd": y, "regions": n, "states": states, "clamped": clamped})
-        say(f"- **{pid}** ({title}): اتعمل وفعّال · شهري {m}$ · سنوي {y}$ · {n} منطقة")
+        done.append({"productId": pid, "result": "اتعمل", "monthly_usd": m, "yearly_usd": y, "regions": n, "states": states,
+                     "clamped": clamped, "trial_offer": offer, "trial_error": offer_err, "language": lang})
+        say(f"- **{pid}** ({title}): اتعمل وفعّال · شهري {m}$ · سنوي {y}$ · {n} منطقة"
+            + (f" · تجربة مجانية {trial} يوم على السنوي" if offer else "")
+            + (f" · التجربة ما اتعملت: {offer_err}" if offer_err else ""))
     entry["created"] = done
 
 
