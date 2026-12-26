@@ -604,7 +604,8 @@ def cmd_subs(s, app, entry):
                 price = f"{pr.get('units', '0')}.{str(pr.get('nanos', 0) // 10**7).zfill(2)} {pr.get('currencyCode', '')}"
             item["basePlans"].append({"basePlanId": bp.get("basePlanId"), "state": bp.get("state"),
                                       "period": ar.get("billingPeriodDuration") or pp.get("billingPeriodDuration"),
-                                      "us": price, "regions": len(regs),
+                                      "us": price, "regions": len(regs), "region_codes": sorted(r.get("regionCode") for r in regs),
+                                      "other_regions": bool(bp.get("otherRegionsConfig")),
                                       "offers": None})
         out.append(item)
     entry["subscriptions"] = out
